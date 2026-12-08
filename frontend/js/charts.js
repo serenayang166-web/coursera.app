@@ -100,7 +100,7 @@ export function lineChart({ labels, series, height = 260, yFormat = fmt.compact,
 }
 
 // ---------------------------------------------------------------- bar chart (grouped / stacked)
-export function barChart({ labels, series, height = 240, stacked = false, yFormat = fmt.compact, xFormat = (l) => l, legend = true }) {
+export function barChart({ labels, series, height = 240, stacked = false, yFormat = fmt.compact, xFormat = (l) => l, legend = true, titleFormat }) {
   series.forEach((s, i) => { s.color = s.color || SERIES[i % SERIES.length]; });
   const wrap = h('div', { class: 'chart-wrap' });
   if (legend && series.length > 1) wrap.append(legendOf(series, new Set(), () => {}));
@@ -123,12 +123,59 @@ export function barChart({ labels, series, height = 240, stacked = false, yForma
         const top = stacked ? y(acc + v) : y(v), bh = stacked ? y(acc) - y(acc + v) : y(0) - y(v);
         acc += v;
         const r = svg('rect', { x: bx, y: top, width: bw - (stacked ? 0 : 1), height: Math.max(0, bh), fill: s.color, rx: 2 });
-        r.addEventListener('mousemove', (e) => tip.show(h('div', null, h('div', { class: 'tip-title' }, fmt.date(l) === '–' ? l : fmt.date(l)), h('div', { class: 'tip-row' }, h('span', { class: 'swatch', style: { background: s.color } }), h('span', null, s.name), h('b', null, (s.format || yFormat)(v)))), e.clientX, e.clientY));
+        r.addEventListener('mousemove', (e) => tip.show(h('div', null, h('div', { class: 'tip-title' }, titleFormat ? titleFormat(l) : fmt.date(l) === '–' ? l : fmt.date(l)), h('div', { class: 'tip-row' }, h('span', { class: 'swatch', style: { background: s.color } }), h('span', null, s.name), h('b', null, (s.format || yFormat)(v)))), e.clientX, e.clientY));
         r.addEventListener('mouseleave', () => tip.hide());
         g.append(r);
       });
     });
     return g;
   }, height));
+  return wrap;
+}
+
+// ---------------------------------------------------------------- donut (share of a whole)
+// Categorical slots in fixed order (validated: colour-blind safe on white). Slices beyond the palette fold into "Other".
+export const CATEGORICAL = ['#257de0', '#f47230', '#00b894', '#f2a600', '#ee7fac', '#008a17', '#6a4ce2'];
+export function donut({ items, size = 170, center, colors = CATEGORICAL, other = 'Other', otherColor = '#A3ACB9', onPick }) {
+  let data = items.filter((d) => d.value > 0).sort((a, b) => b.value - a.value);
+  if (data.length > colors.length) {
+    const rest = data.slice(colors.length - 1);
+    data = [...data.slice(0, colors.length - 1), { label: other, value: rest.reduce((a, d) => a + d.value, 0), other: true, members: rest.map((d) => d.label) }];
+  }
+  const total = data.reduce((a, d) => a + d.value, 0);
+  data.forEach((d, i) => { d.color = d.color || (d.other ? otherColor : colors[i % colors.length]); });
+  const wrap = h('div', { class: 'donut-wrap' });
+  if (!total) { wrap.append(h('p', { class: 'muted small' }, 'No data in this period.')); return wrap; }
+  const r = size / 2, ri = r * 0.62;
+  const g = svg('svg', { width: size, height: size, viewBox: `0 0 ${size} ${size}`, role: 'img', class: 'donut' });
+  const rows = [];
+  let a0 = -Math.PI / 2;
+  const pt = (rad, a) => [r + rad * Math.cos(a), r + rad * Math.sin(a)];
+  data.forEach((d, i) => {
+    const frac = d.value / total, a1 = a0 + frac * Math.PI * 2;
+    let el;
+    if (frac >= 0.9999) el = svg('circle', { cx: r, cy: r, r: (r + ri) / 2, fill: 'none', stroke: d.color, 'stroke-width': r - ri });
+    else {
+      const big = a1 - a0 > Math.PI ? 1 : 0, [x0, y0] = pt(r, a0), [x1, y1] = pt(r, a1), [x2, y2] = pt(ri, a1), [x3, y3] = pt(ri, a0);
+      el = svg('path', { d: `M${x0},${y0} A${r},${r} 0 ${big} 1 ${x1},${y1} L${x2},${y2} A${ri},${ri} 0 ${big} 0 ${x3},${y3} Z`, fill: d.color, stroke: '#fff', 'stroke-width': 2 });
+    }
+    const pct = (100 * d.value) / total;
+    const show = (e) => { el.classList.add('hot'); rows[i]?.classList.add('hot');
+      tip.show(h('div', null, h('div', { class: 'tip-title' }, d.label), h('div', { class: 'tip-row' }, h('span', { class: 'swatch', style: { background: d.color } }), h('span', null, `${pct.toFixed(1)}%`), h('b', null, fmt.n(d.value))),
+        d.members ? h('div', { class: 'muted small' }, d.members.slice(0, 8).join(', ') + (d.members.length > 8 ? '…' : '')) : null), e.clientX, e.clientY); };
+    const hide = () => { el.classList.remove('hot'); rows[i]?.classList.remove('hot'); tip.hide(); };
+    el.addEventListener('mousemove', show); el.addEventListener('mouseleave', hide);
+    if (onPick && !d.other) { el.style.cursor = 'pointer'; el.addEventListener('click', () => onPick(d)); }
+    g.append(el);
+    d._show = show; d._hide = hide;
+    a0 = a1;
+  });
+  g.append(svg('text', { x: r, y: r - 2, 'text-anchor': 'middle', class: 'donut-num' }, fmt.n(total)), svg('text', { x: r, y: r + 16, 'text-anchor': 'middle', class: 'donut-sub' }, center || 'total'));
+  const legend = h('div', { class: 'donut-legend' }, data.map((d, i) => {
+    const row = h('button', { type: 'button', class: 'dl-row', title: d.members ? d.members.join(', ') : d.label, onclick: () => { if (onPick && !d.other) onPick(d); } },
+      h('span', { class: 'swatch', style: { background: d.color } }), h('span', { class: 'dl-label' }, d.label), h('b', null, fmt.n(d.value)), h('span', { class: 'dl-pct' }, `${((100 * d.value) / total).toFixed(1)}%`));
+    rows[i] = row; return row;
+  }));
+  wrap.append(g, legend);
   return wrap;
 }

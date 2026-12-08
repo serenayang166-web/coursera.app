@@ -51,6 +51,33 @@ SCHEMA = [
     """CREATE TABLE IF NOT EXISTS cs_report_files (
         id {PK}, name TEXT UNIQUE NOT NULL, ext TEXT NOT NULL, mime TEXT NOT NULL, size INTEGER NOT NULL DEFAULT 0,
         data {BLOB} NOT NULL, created_by TEXT, created_at TEXT, updated_at TEXT)""",
+    # ---------------- ProLearn Monitoring (Moodle participants + completion exports) ----------------
+    """CREATE TABLE IF NOT EXISTS pl_courses (
+        id {PK}, name TEXT UNIQUE NOT NULL, short_name TEXT, moodle_id TEXT, description TEXT, launch_date TEXT,
+        created_by TEXT, created_at TEXT)""",
+    """CREATE TABLE IF NOT EXISTS pl_snapshots (
+        id {PK}, course_pk INTEGER NOT NULL REFERENCES pl_courses(id) ON DELETE CASCADE, snapshot_date TEXT NOT NULL,
+        participants_file TEXT, completion_file TEXT, has_roles INTEGER NOT NULL DEFAULT 0, has_access INTEGER NOT NULL DEFAULT 0,
+        modules TEXT, created_by TEXT, created_at TEXT, UNIQUE (course_pk, snapshot_date))""",
+    """CREATE TABLE IF NOT EXISTS pl_snapshot_people (
+        id {PK}, snapshot_pk INTEGER NOT NULL REFERENCES pl_snapshots(id) ON DELETE CASCADE, email TEXT NOT NULL,
+        moodle_user_id TEXT, first_name TEXT, last_name TEXT, full_name TEXT, roles TEXT, group_names TEXT, last_access TEXT,
+        in_participants INTEGER NOT NULL DEFAULT 0, in_completion INTEGER NOT NULL DEFAULT 0, modules_done INTEGER NOT NULL DEFAULT 0,
+        modules_total INTEGER NOT NULL DEFAULT 0, module_status TEXT, course_complete INTEGER NOT NULL DEFAULT 0,
+        completed_at TEXT, last_activity_at TEXT, UNIQUE (snapshot_pk, email))""",
+    "CREATE INDEX IF NOT EXISTS ix_pl_people_snapshot ON pl_snapshot_people (snapshot_pk)",
+    """CREATE TABLE IF NOT EXISTS pl_person_roles (
+        id {PK}, email TEXT UNIQUE NOT NULL, role TEXT NOT NULL, note TEXT, updated_by TEXT, updated_at TEXT)""",
+    # ---------------- Virtual Cyber Range Monitoring (free simulation sign-ups from csa.mq.edu.au) ----------------
+    """CREATE TABLE IF NOT EXISTS vcr_users (
+        id {PK}, external_id TEXT UNIQUE, email TEXT UNIQUE NOT NULL, first_name TEXT, last_name TEXT, role TEXT,
+        marketing_opt_in INTEGER, source TEXT, medium TEXT, campaign TEXT, referrer TEXT, country TEXT, email_type TEXT,
+        registered_at TEXT NOT NULL, sim_started_at TEXT, sim_completed_at TEXT, facilities_secured INTEGER, facilities_total INTEGER,
+        badge_sent_at TEXT, last_seen_at TEXT, first_via TEXT, last_via TEXT, created_at TEXT, updated_at TEXT)""",
+    "CREATE INDEX IF NOT EXISTS ix_vcr_users_registered ON vcr_users (registered_at)",
+    """CREATE TABLE IF NOT EXISTS vcr_sync_log (
+        id {PK}, kind TEXT NOT NULL, status TEXT NOT NULL, received INTEGER, created INTEGER, updated INTEGER, error TEXT,
+        started_at TEXT, finished_at TEXT)""",
     """CREATE TABLE IF NOT EXISTS cs_import_log (
         id {PK}, filename TEXT, rows_total INTEGER, rows_imported INTEGER, rows_skipped INTEGER,
         courses_added INTEGER, weeks_min TEXT, weeks_max TEXT, created_by TEXT, created_at TEXT,
@@ -69,6 +96,7 @@ MIGRATIONS = [
     (2, ["ALTER TABLE staff ADD COLUMN permissions TEXT",
          "ALTER TABLE staff ADD COLUMN session_epoch INTEGER NOT NULL DEFAULT 0"]),
     (3, []),
+    (4, []),  # ProLearn Monitoring (pl_*) and Virtual Cyber Range Monitoring (vcr_*): new tables, created by SCHEMA
 ]
 SCHEMA_VERSION = max([v for v, _ in MIGRATIONS], default=1)
 

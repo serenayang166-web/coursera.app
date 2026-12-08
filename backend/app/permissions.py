@@ -11,10 +11,18 @@ MODULES = {
     "coursera": {"label": "Coursera Monitoring", "levels": ("none", "view", "edit"),
                  "help": {"view": "See dashboards and tables", "edit": "Upload data and PDFs, manage courses, executive reports, AI insights",
                           "download": "Export CSV files and download reports"}},
+    "prolearn": {"label": "ProLearn Monitoring", "levels": ("none", "view", "edit"),
+                 "help": {"view": "See enrolments, completion and student lists", "edit": "Create courses, upload Moodle files, set who counts as a student",
+                          "download": "Export student lists (CSV)"}},
+    "vcr": {"label": "Virtual Cyber Range Monitoring", "levels": ("none", "view", "edit"),
+            "help": {"view": "See free-simulation sign-ups, growth and audience charts", "edit": "Import CSV files, run a sync, remove people, see the CSA connection",
+                     "download": "Export the user list (CSV)"}},
 }
 ROLE_DEFAULTS = {
-    "manager": {"coursera": {"level": "view", "download": True}},
-    "member": {"coursera": {"level": "view", "download": False}},
+    "manager": {"coursera": {"level": "view", "download": True}, "prolearn": {"level": "view", "download": True},
+                "vcr": {"level": "view", "download": True}},
+    "member": {"coursera": {"level": "view", "download": False}, "prolearn": {"level": "none", "download": False},
+               "vcr": {"level": "none", "download": False}},
 }
 ADMIN = {m: {"level": spec["levels"][-1], "download": True} for m, spec in MODULES.items()}
 

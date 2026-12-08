@@ -10,7 +10,7 @@ from starlette.responses import FileResponse, JSONResponse
 from starlette.routing import Route
 from starlette.staticfiles import StaticFiles
 
-from . import auth, coursera, people, report, seed
+from . import auth, coursera, people, prolearn, report, seed, vcr
 from .core import ApiError, api, now_iso
 from .db import DB, get_setting, set_setting
 
@@ -80,7 +80,7 @@ def demo_action(ctx):
 def system_info(ctx):
     with ctx.db.tx() as c:
         counts = {t: c.one("SELECT COUNT(*) AS n FROM %s" % t)["n"] for t in
-                  ("cs_courses", "cs_weekly", "cs_specs", "cs_spec_snapshots", "cs_reports", "staff")}
+                  ("cs_courses", "cs_weekly", "cs_specs", "cs_spec_snapshots", "cs_reports", "staff", "pl_courses", "pl_snapshots", "vcr_users")}
         counts["report_bytes"] = c.one("SELECT COALESCE(SUM(size), 0) AS n FROM cs_report_files")["n"]
         demo_staff = c.one("SELECT COUNT(*) AS n FROM staff WHERE username LIKE 'demo.%'")["n"]
     from . import ai
@@ -121,11 +121,24 @@ def create_app(database_url=None):
         Route("/api/health", api(health, public=True), methods=["GET"]),
         Route("/api/admin/system", api(system_info, ("admin",)), methods=["GET"]),
         Route("/api/admin/demo", api(demo_action, ("admin",)), methods=["POST"]),
-        *people.routes, *coursera.routes, *report.routes,
+        *people.routes, *coursera.routes, *report.routes, *prolearn.routes, *vcr.routes,
     ]
+    import contextlib
+    import threading
+
+    @contextlib.asynccontextmanager
+    async def lifespan(_app):  # background pull from csa.mq.edu.au (Virtual Cyber Range), when configured
+        stop = threading.Event()
+        t = threading.Thread(target=vcr.scheduler, args=(db, stop), name="vcr-sync", daemon=True)
+        t.start()
+        try:
+            yield
+        finally:
+            stop.set()
+
     app = Starlette(routes=routes, middleware=[Middleware(GZipMiddleware, minimum_size=1000),
                                                Middleware(BaseHTTPMiddleware, dispatch=security_headers)],
-                    exception_handlers={404: not_found})
+                    exception_handlers={404: not_found}, lifespan=lifespan)
     app.state.db = db
     from starlette.routing import Mount
     app.router.routes.append(Mount("/", app=StaticFiles(directory=FRONTEND, html=True), name="static"))

@@ -46,6 +46,10 @@ Open the **web service** (not the database) → **Variables** → add:
 | `ADMIN_EMAIL` | Your email (recommended: every account needs an email; without it you are asked for it at first sign-in) | Recommended |
 | `ANTHROPIC_API_KEY` | Enables AI PDF extraction and AI insights in Coursera Monitoring | Optional |
 | `ANTHROPIC_MODEL` | Override the AI model (default `claude-sonnet-5-5`) | Optional |
+| `CSA_WEBHOOK_SECRET` | Shared secret for the csa.mq.edu.au webhook (Virtual Cyber Range). Give the same value to the CSA web team | When CSA is ready |
+| `CSA_API_URL` | The CSA export API, e.g. `https://csa.mq.edu.au/api/v1/simulation-registrations` | When CSA is ready |
+| `CSA_API_TOKEN` | Read-only token for that API, from the CSA web team | When CSA is ready |
+| `CSA_SYNC_MINUTES` | How often to pull (default 15, minimum 5) | Optional |
 
 Click **Deploy** (or wait for the automatic redeploy).
 
@@ -76,6 +80,13 @@ If you forgot `ADMIN_PASSWORD`, a random password is printed once in **Deploymen
 ## Updating the app
 
 Push to the `main` branch; Railway rebuilds and redeploys automatically. Database tables are kept. Schema changes in new versions are applied automatically at start-up (see `docs/ARCHITECTURE.md` → *Schema changes*).
+
+## Upgrading to the version with ProLearn and Virtual Cyber Range
+
+Push the new code; the new tables are created automatically on start (schema version 4) and existing data is kept. Then:
+- Accounts & permissions: give staff access to the new modules where needed (staff have no access to them by default; managers can view and export).
+- ProLearn: create the courses and upload the Moodle files.
+- Virtual Cyber Range: send `docs/CSA_INTEGRATION.md` to the CSA web team; set `CSA_WEBHOOK_SECRET` now (the webhook URL is on *Virtual Cyber Range → CSA connection*) and `CSA_API_URL` / `CSA_API_TOKEN` once their API exists. Meanwhile use *Import CSV*.
 
 ## Upgrading from the earlier version (with Project Board / Knowledge Base)
 

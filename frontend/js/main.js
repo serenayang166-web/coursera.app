@@ -3,20 +3,23 @@ import { api, session, setExpiredHandler } from './api.js';
 import { loginPage } from './pages/login.js';
 import { homePage } from './pages/home.js';
 import { courseraPage } from './pages/coursera.js';
+import { prolearnPage } from './pages/prolearn.js';
+import { vcrPage } from './pages/vcr.js';
 import { adminPage } from './pages/admin.js';
 import { accountsPage } from './pages/accounts.js';
 
 const app = document.getElementById('app');
 // [pattern, page, module required ('admin' = admin role)]
 const routes = [
-  [/^#\/?$/, homePage, null], [/^#\/coursera(\/.*)?$/, courseraPage, 'coursera'],
+  [/^#\/?$/, homePage, null], [/^#\/coursera(\/.*)?$/, courseraPage, 'coursera'], [/^#\/prolearn(\/.*)?$/, prolearnPage, 'prolearn'], [/^#\/vcr(\/.*)?$/, vcrPage, 'vcr'],
   [/^#\/accounts(\/.*)?$/, accountsPage, 'admin'], [/^#\/admin(\/.*)?$/, adminPage, 'admin'],
 ];
 export const MODULES = [
-  ['coursera', 'Coursera Monitoring', 'chart', '#/coursera'], ['admin', 'Accounts', 'shield', '#/accounts'],
+  ['coursera', 'Coursera Monitoring', 'chart', '#/coursera'], ['prolearn', 'ProLearn Monitoring', 'users', '#/prolearn'], ['vcr', 'Virtual Cyber Range', 'shield', '#/vcr'], ['admin', 'Accounts', 'shield', '#/accounts'],
 ];
-// top navigation: Home · Coursera Monitoring (Accounts and Administration live in the avatar menu)
-const NAV = [['coursera', 'Coursera Monitoring', 'chart', '#/coursera', 'coursera']];
+// top navigation: Home · Coursera Monitoring · ProLearn Monitoring · Virtual Cyber Range (Accounts and Administration live in the avatar menu)
+const NAV = [['coursera', 'Coursera Monitoring', 'chart', '#/coursera', 'coursera'], ['prolearn', 'ProLearn Monitoring', 'users', '#/prolearn', 'prolearn'],
+  ['vcr', 'Virtual Cyber Range', 'grid', '#/vcr', 'vcr']];
 let token = 0; // guards against late async renders after navigation
 
 const LEVELS = ['none', 'view', 'edit', 'manage'];

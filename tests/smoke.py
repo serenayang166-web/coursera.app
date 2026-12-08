@@ -104,7 +104,7 @@ s, x = call("DELETE", "/api/coursera/specs/%d" % ns["id"], token=T); check("dele
 
 # ---- Accounts & permissions (admin-only module)
 s, sl = call("GET", "/api/staff", token=T); check("people list", s == 200 and len(sl) == 1)
-s, acc = call("GET", "/api/accounts", token=T); check("accounts list (Coursera is the only module)", s == 200 and len(acc["accounts"]) == 1 and set(acc["modules"]) == {"coursera"}, acc.get("modules"))
+s, acc = call("GET", "/api/accounts", token=T); check("accounts list (Coursera, ProLearn, Virtual Cyber Range modules)", s == 200 and len(acc["accounts"]) == 1 and set(acc["modules"]) == {"coursera", "prolearn", "vcr"}, acc.get("modules"))
 s, x = call("POST", "/api/accounts", {"name": "New Person", "role": "member"}, token=T); check("email required", s == 400)
 s, x = call("POST", "/api/accounts", {"name": "New Person", "email": "new.person@example.edu", "role": "member", "password": "weak"}, token=T); check("weak password rejected", s == 400)
 s, ns = call("POST", "/api/accounts", {"name": "New Person", "email": "new.person@example.edu", "role": "member", "title": "Analyst",
@@ -115,7 +115,7 @@ s, x = call("POST", "/api/accounts", {"name": "Someone Else", "email": "NEW.PERS
 s, x = call("POST", "/api/accounts", {"name": "Someone Else", "email": "else@example.edu", "username": "new.person"}, token=T); check("duplicate username 409", s == 409)
 s, x = call("POST", "/api/accounts", {"name": "Bad Perms", "email": "bad@example.edu", "permissions": {"coursera": {"level": "manage"}}}, token=T); check("invalid level rejected", s == 400)
 s, mt = call("POST", "/api/auth/login", {"username": "new.person", "password": ns["temp_password"]}); check("member login", s == 200 and mt["user"]["must_change_password"])
-check("effective permissions returned", mt["user"]["perms"] == {"coursera": {"level": "none", "download": False}}, mt["user"]["perms"])
+check("effective permissions returned", mt["user"]["perms"] == {"coursera": {"level": "none", "download": False}, "prolearn": {"level": "none", "download": False}, "vcr": {"level": "none", "download": False}}, mt["user"]["perms"])
 MT = mt["token"]
 s, x = call("GET", "/api/coursera/data?kind=courses", token=MT); check("no Coursera access -> 403", s == 403)
 s, x = call("GET", "/api/accounts", token=MT); check("accounts module admin-only", s == 403)
@@ -172,6 +172,191 @@ s, x = call("DELETE", "/api/coursera/report/%d" % g3["id"], token=T); check("del
 s, x = call("GET", "/api/coursera/report/files/%d" % g3["pdf_file_id"], token=T, raw=True); check("deleted report files are gone", s == 404)
 s, x = call("DELETE", "/api/accounts/%d" % ns["id"], token=T); check("delete account", s == 200)
 
+
+# ---- ProLearn Monitoring (synthetic Moodle exports; no real student data in the repository)
+import csv as _csv, openpyxl as _xl
+PL_MODS = ["Cloud ML &amp; Botnet Defense", "SCADA Grid Anomalies", "Trojan Backdoor Audits", "Evasion Attacks &amp; Controls", "AI Ethics &amp; Bias Audits", "Agent Red-Teaming &amp; Guardrails"]
+def pl_participants(people, roles=False):
+    wb = _xl.Workbook(); ws = wb.active
+    ws.append(["First name", "Last name", "Email address"] + (["Roles"] if roles else []) + ["Groups"])
+    for x in people:
+        ws.append([x[0], x[1], x[2]] + ([x[3]] if roles else []) + [None])
+    b = io.BytesIO(); wb.save(b); return b.getvalue()
+def pl_completion(rows):
+    b = io.StringIO(); w = _csv.writer(b); hdr = ["ID", "Name", "Email address"]
+    for mname in PL_MODS:
+        hdr += [mname, mname + " - Completion date"]
+    w.writerow(hdr + ["Course complete"])
+    for i, (name, email, done) in enumerate(rows):
+        r = [5000 + i, name, email]
+        for j in range(len(PL_MODS)):
+            r += (["Completed", done[j]] if j < len(done) and done[j] else ["Not completed", ""])
+        w.writerow(r + [""])
+    return b.getvalue().encode()
+PL_STAFF = [("Tina", "Teacher", "tina.teacher@example.edu"), ("Mark", "Manager", "mark.manager@example.edu")]
+PL_S = [("Alice", "Nguyen", "alice@example.com"), ("Bao", "Tran", "bao@example.com"), ("Chloe", "Smith", "chloe@example.com"), ("Dev", "Patel", "dev@example.com")]
+D1, D2 = "Monday, 30 November 2026, 10:15 AM", "Friday, 4 December 2026, 2:40 PM"
+p1 = pl_participants(PL_STAFF + PL_S + [("Test", "Student", "test.student@example.edu")])
+c1 = pl_completion([("Alice Nguyen", "alice@example.com", [D1] * 6), ("Bao Tran", "bao@example.com", [D1, D1]), ("Chloe Smith", "chloe@example.com", []),
+                    ("Dev Patel", "dev@example.com", []), ("Test Student", "test.student@example.edu", [])])
+F1 = [("participants", "courseid_1005_participants.xlsx", p1), ("completion", "completion-ai_security_ext-20261201_0900-comma_separated.csv", c1)]
+s, x = call("GET", "/api/prolearn/overview", token=T); check("prolearn overview (empty)", s == 200 and x["courses"] == [] and x["totals"]["enrolled"] == 0, x)
+s, x = call("POST", "/api/prolearn/courses", {"name": ""}, token=T); check("course name required", s == 400)
+s, x = call("POST", "/api/prolearn/courses", {"name": "X", "moodle_id": "abc"}, token=T); check("moodle id must be numeric", s == 400)
+s, pc = call("POST", "/api/prolearn/courses", {"name": "AI Security Extension", "launch_date": "2026-11-20"}, token=T); check("create prolearn course", s == 200, pc)
+s, x = call("POST", "/api/prolearn/courses", {"name": "ai security extension"}, token=T); check("duplicate course name 409", s == 409)
+s, x = multipart("/api/prolearn/upload/check", F1[:1], {"course_pk": pc["id"]}, T); check("both files required", s == 400, x)
+s, x = multipart("/api/prolearn/upload/check", F1, {}, T); check("course required", s == 400, x)
+s, ck = multipart("/api/prolearn/upload/check", F1, {"course_pk": pc["id"]}, T)
+S = ck.get("summary", {})
+check("cross-check: students = participants also in completion report", s == 200 and S.get("enrolled") == 5 and S.get("staff") == 2 and ck["date"] == "2026-12-01" and ck["date_source"] == "file name", ck)
+check("cross-check: statuses", (S.get("completed"), S.get("in_progress"), S.get("not_started")) == (1, 1, 3) and ck["modules"][0] == "Cloud ML & Botnet Defense" and len(ck["modules"]) == 6, S)
+check("cross-check: no-roles warning", any("no Roles column" in w for w in ck["warnings"]), ck["warnings"])
+s, x = call("GET", "/api/prolearn/courses/%d" % pc["id"], token=T); check("check saves nothing", s == 200 and x["current"] is None and x["uploads"] == 0)
+s, im = multipart("/api/prolearn/upload/import", F1, {"course_pk": pc["id"]}, T); check("import snapshot 1", s == 200 and im["summary"]["enrolled"] == 5 and not im["replaced"], im)
+s, d = call("GET", "/api/prolearn/courses/%d" % pc["id"], token=T)
+check("moodle id and short name filled from file names", d["moodle_id"] == "1005" and d["short_name"] == "ai_security_ext", (d["moodle_id"], d["short_name"]))
+done = [p for p in d["current"]["students"] if p["status"] == "completed"]
+check("completed student with date", len(done) == 1 and done[0]["email"] == "alice@example.com" and done[0]["completed_at"] == "2026-11-30T10:15:00" and done[0]["days_since_completed"] >= 0, done)
+check("module counts", [m["done"] for m in d["current"]["module_counts"]] == [2, 2, 1, 1, 1, 1], d["current"]["module_counts"])
+check("staff listed as not counted", sorted(p["email"] for p in d["current"]["not_counted"]) == ["mark.manager@example.edu", "tina.teacher@example.edu"])
+# wrong course: file from another Moodle course id
+s, x = multipart("/api/prolearn/upload/check", [("participants", "courseid_2000_participants.xlsx", p1), F1[1]], {"course_pk": pc["id"]}, T)
+check("participants from another Moodle course blocked", s == 200 and any("Moodle course 2000" in e for e in x["errors"]), x.get("errors"))
+s, x = multipart("/api/prolearn/upload/import", [("participants", "courseid_2000_participants.xlsx", p1), F1[1]], {"course_pk": pc["id"]}, T); check("import refused with errors", s == 400, x)
+other = pl_completion([("Zed Zero", "zed@example.com", [])])
+s, x = multipart("/api/prolearn/upload/check", [F1[0], ("completion", "completion-other-20261201_0900.csv", other)], {"course_pk": pc["id"]}, T)
+check("files from different courses detected", any("different courses" in e for e in x.get("errors", [])), x.get("errors"))
+s, x = multipart("/api/prolearn/upload/check", [("participants", "p.csv", b"Name,Phone\nA,1\n"), F1[1]], {"course_pk": pc["id"]}, T); check("participants without email column rejected", s == 400, x)
+s, x = multipart("/api/prolearn/upload/check", F1, {"course_pk": pc["id"], "snapshot_date": "2099-01-01"}, T); check("future snapshot date rejected", s == 400, x)
+# snapshot 2: Roles column, 2 new students, Dev left, Bao completed, Chloe started
+p2 = pl_participants([(a, b, c, "Manager") for a, b, c in PL_STAFF] + [(a, b, c, "Student") for a, b, c in PL_S if c != "dev@example.com"]
+                     + [("Ella", "Wong", "ella@example.com", "Student"), ("Farah", "Khan", "farah@example.com", "Student"), ("Test", "Student", "test.student@example.edu", "Student")], roles=True)
+c2 = pl_completion([("Alice Nguyen", "alice@example.com", [D1] * 6), ("Bao Tran", "bao@example.com", [D1, D1, D2, D2, D2, D2]), ("Chloe Smith", "chloe@example.com", [D2, D2, D2]),
+                    ("Ella Wong", "ella@example.com", [D2]), ("Farah Khan", "farah@example.com", []), ("Test Student", "test.student@example.edu", []),
+                    ("Dev Patel", "dev@example.com", [])])
+F2 = [("participants", "courseid_1005_participants.xlsx", p2), ("completion", "completion-ai_security_ext-20261207_1000-comma_separated.csv", c2)]
+s, ck2 = multipart("/api/prolearn/upload/check", F2, {"course_pk": pc["id"]}, T)
+check("roles column used; completion-only person flagged", s == 200 and ck2["has_roles"] and ck2["summary"]["enrolled"] == 6 and ck2["summary"]["completion_only"] == 1
+      and any("not in the participants list" in w for w in ck2["warnings"]), ck2.get("summary"))
+s, im2 = multipart("/api/prolearn/upload/import", F2, {"course_pk": pc["id"]}, T); check("import snapshot 2", s == 200 and im2["date"] == "2026-12-07", im2)
+s, d = call("GET", "/api/prolearn/courses/%d" % pc["id"], token=T)
+ch = d["current"]["changes"]
+check("growth since previous upload", d["latest"]["delta"] == 1 and d["latest"]["new"] == 2 and d["latest"]["left"] == 1 and d["previous"]["enrolled"] == 5, d["latest"])
+check("change lists", sorted(p["email"] for p in ch["new"]) == ["ella@example.com", "farah@example.com"] and [p["email"] for p in ch["left"]] == ["dev@example.com"]
+      and [p["email"] for p in ch["newly_completed"]] == ["bao@example.com"], ch)
+st2 = d["current"]["summary"]
+check("snapshot 2 statuses", (st2["completed"], st2["in_progress"], st2["not_started"]) == (2, 2, 2), st2)
+s, old = call("GET", "/api/prolearn/courses/%d?snapshot=%d" % (pc["id"], d["snapshots"][1]["id"]), token=T); check("view an earlier snapshot", s == 200 and old["current"]["date"] == "2026-12-01" and old["current"]["summary"]["enrolled"] == 5)
+# exclude the test account: applies to every snapshot
+s, x = call("PUT", "/api/prolearn/roles", {"email": "Test.Student@example.edu", "role": "exclude", "note": "test account"}, token=T); check("exclude test account", s == 200)
+s, x = call("PUT", "/api/prolearn/roles", {"email": "x@example.com", "role": "boss"}, token=T); check("invalid role rejected", s == 400)
+s, d = call("GET", "/api/prolearn/courses/%d" % pc["id"], token=T)
+check("exclusion applied to all snapshots", d["latest"]["enrolled"] == 5 and d["previous"]["enrolled"] == 4 and d["current"]["summary"]["excluded"] == 1, (d["latest"], d["previous"]))
+s, rl = call("GET", "/api/prolearn/roles", token=T); check("roles list", s == 200 and rl[0]["email"] == "test.student@example.edu" and rl[0]["full_name"] == "Test Student", rl)
+# re-import the same date replaces it
+s, x = multipart("/api/prolearn/upload/import", F2, {"course_pk": pc["id"]}, T); check("same date replaces", s == 200 and x["replaced"], x)
+s, ov = call("GET", "/api/prolearn/overview", token=T)
+check("overview totals", ov["totals"]["enrolled"] == 5 and ov["totals"]["completed"] == 2 and ov["totals"]["delta"] == 1 and ov["dates"] == ["2026-12-01", "2026-12-07"]
+      and ov["courses"][0]["line"] == [4, 5], ov["totals"])
+s, pc2 = call("POST", "/api/prolearn/courses", {"name": "DevSecOps Extension"}, token=T)
+s, ov = call("GET", "/api/prolearn/overview", token=T); check("course without uploads in overview", s == 200 and ov["totals"]["courses"] == 2 and ov["totals"]["courses_with_data"] == 1)
+s, csvb = call("GET", "/api/prolearn/courses/%d/export.csv?list=completed" % pc["id"], token=T, raw=True)
+check("export completed students", s == 200 and csvb.count(b"\n") == 3 and b"alice@example.com" in csvb and b"Cloud ML & Botnet Defense" in csvb, csvb[:300])
+# permissions: staff default none; view without download; manager default view + download
+s, pv = call("POST", "/api/accounts", {"name": "PL Viewer", "email": "pl.viewer@example.edu", "role": "member", "password": "ViewerPass123",
+                                       "permissions": {"prolearn": {"level": "view", "download": False}}}, token=T)
+s, pvl = call("POST", "/api/auth/login", {"username": pv["username"], "password": "ViewerPass123"}); PVT = pvl["token"]
+s, x = call("GET", "/api/prolearn/overview", token=VT); check("staff default: no ProLearn access", s == 403)
+s, x = call("GET", "/api/prolearn/overview", token=PVT); check("viewer sees ProLearn", s == 200)
+s, x = call("GET", "/api/prolearn/courses/%d/export.csv" % pc["id"], token=PVT, raw=True); check("viewer cannot export without download right", s == 403)
+s, x = multipart("/api/prolearn/upload/import", F2, {"course_pk": pc["id"]}, PVT); check("viewer cannot upload", s == 403)
+s, x = call("PUT", "/api/prolearn/roles", {"email": "a@example.com", "role": "staff"}, token=PVT); check("viewer cannot set roles", s == 403)
+s, x = call("POST", "/api/prolearn/courses", {"name": "Nope"}, token=PVT); check("viewer cannot create courses", s == 403)
+s, mg = call("POST", "/api/accounts", {"name": "PL Manager", "email": "pl.manager@example.edu", "role": "manager", "password": "ManagerPass123"}, token=T)
+s, mgl = call("POST", "/api/auth/login", {"username": mg["username"], "password": "ManagerPass123"})
+check("manager default: ProLearn view + download", mgl["user"]["perms"]["prolearn"] == {"level": "view", "download": True}, mgl["user"]["perms"])
+s, x = call("GET", "/api/prolearn/courses/%d/export.csv" % pc["id"], token=mgl["token"], raw=True); check("manager can export", s == 200)
+# deleting
+sid = d["snapshots"][-1]["id"]
+s, x = call("DELETE", "/api/prolearn/snapshots/%d" % sid, token=T); check("delete an upload", s == 200)
+s, d = call("GET", "/api/prolearn/courses/%d" % pc["id"], token=T); check("other upload kept", d["uploads"] == 1 and d["current"]["date"] == "2026-12-07")
+s, x = call("DELETE", "/api/prolearn/courses/%d" % pc2["id"], token=T); check("delete course", s == 200)
+s, x = call("PUT", "/api/prolearn/roles", {"email": "test.student@example.edu", "role": "auto"}, token=T); s, rl = call("GET", "/api/prolearn/roles", token=T); check("role back to automatic", rl == [])
+
+
+# ---- Virtual Cyber Range (webhook + API pull + CSV). The server must run with CSA_WEBHOOK_SECRET, and for the pull
+# tests CSA_API_URL=http://127.0.0.1:<CSA_MOCK_PORT>/api/registrations and CSA_API_TOKEN=<CSA_MOCK_TOKEN>.
+import hashlib, hmac, threading, time as _time
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from urllib.parse import urlparse, parse_qs
+WH_SECRET = os.environ.get("CSA_WEBHOOK_SECRET", "test-webhook-secret")
+def hook(payload, secret=WH_SECRET, ts=None, sig=None):
+    body = json.dumps(payload).encode(); ts = str(int(_time.time()) if ts is None else ts)
+    sig = sig or "sha256=" + hmac.new(secret.encode(), ts.encode() + b"." + body, hashlib.sha256).hexdigest()
+    return call("POST", "/api/vcr/webhook", raw=False, headers={"X-CSA-Timestamp": ts, "X-CSA-Signature": sig}, body=payload)
+s, x = hook({"event": "registration.created", "data": {"id": "u1", "first_name": "Ana", "last_name": "Lopez", "email": "ana@uni.edu.au", "role": "Student",
+                                                        "marketing_opt_in": True, "utm_source": "linkedin", "utm_campaign": "launch", "country": "au", "registered_at": "2026-11-02T01:00:00Z"}})
+check("webhook: sign-up created", s == 200 and x["created"] == 1, x)
+s, x = hook({"event": "registration.created", "data": {"email": "x@y.com"}}, secret="wrong"); check("webhook: bad signature 401", s == 401, x)
+s, x = hook({"event": "registration.created", "data": {"email": "x@y.com"}}, ts=int(_time.time()) - 3600); check("webhook: stale timestamp 401", s == 401, x)
+s, x = call("POST", "/api/vcr/webhook", {"email": "x@y.com"}); check("webhook: unsigned 401", s == 401, x)
+s, x = hook({"event": "simulation.completed", "data": {"id": "u1", "simulation": {"started_at": "2026-11-02T01:05:00Z", "completed_at": "2026-11-03T09:00:00Z",
+                                                                                 "facilities_secured": 6, "facilities_total": 6, "badge_sent_at": "2026-11-03T09:01:00Z"}}})
+check("webhook: progress event by CSA id updates", s == 200 and x["updated"] == 1 and x["created"] == 0, x)
+s, x = hook({"events": [{"data": {"email": "ben@gmail.com", "first_name": "Ben", "role": "Industry professional", "referrer": "https://www.google.com/search?q=x", "registered_at": "2026-11-20T03:00:00Z"}},
+                        {"data": {"email": "cy@company.com.au", "first_name": "Cy", "role": "educator", "registered_at": "2026-12-01T03:00:00Z"}},
+                        {"data": {"email": "not-an-email", "first_name": "Bad"}}]})
+check("webhook: batch, bad row rejected", s == 200 and x["created"] == 2 and x["rejected"] == 1, x)
+s, us = call("GET", "/api/vcr/users?sort=email&dir=asc", token=T)
+ana = [u for u in us["rows"] if u["email"] == "ana@uni.edu.au"][0]
+check("webhook data stored", us["total"] == 3 and ana["role"] == "student" and ana["source"] == "linkedin" and ana["country"] == "AU" and ana["email_type"] == "education"
+      and ana["sim_completed_at"] == "2026-11-03T09:00:00Z" and ana["facilities_secured"] == 6 and ana["marketing_opt_in"] == 1, ana)
+ben = [u for u in us["rows"] if u["email"] == "ben@gmail.com"][0]
+check("source from referrer, personal email", ben["source"] == "google.com" and ben["email_type"] == "personal" and ben["role"] == "industry_professional", ben)
+s, x = call("GET", "/api/vcr/users?role=educator", token=T); check("filter users by role", x["total"] == 1 and x["rows"][0]["email"] == "cy@company.com.au")
+s, x = call("GET", "/api/vcr/users?q=ANA", token=T); check("search users", x["total"] == 1)
+s, x = call("GET", "/api/vcr/users?status=completed", token=T); check("filter completed", x["total"] == 1)
+# CSV import (dry run, then import; existing people are updated, not duplicated)
+vcsv = b"first_name,last_name,email,role,registered_at,utm_source,marketing_opt_in\nAna,Lopez,ana@uni.edu.au,Student,2026-11-02 01:00:00,linkedin,yes\nDia,Kim,dia@agency.gov.au,Other,2026-12-05 10:00:00,,no\n,,,,,,\nEve,,bad-email,Student,2026-12-05,,\n"
+s, x = multipart("/api/vcr/import", [("file", "csa_export.csv", vcsv)], {"dry_run": "1"}, T); check("csv dry run", s == 200 and x["usable"] == 2 and x["new"] == 1 and len(x["errors"]) == 1, x)
+s, x = call("GET", "/api/vcr/users", token=T); check("dry run saves nothing", x["total"] == 3)
+s, x = multipart("/api/vcr/import", [("file", "csa_export.csv", vcsv)], {"dry_run": "0"}, T); check("csv import", s == 200 and x["created"] == 1 and x["updated"] == 1, x)
+s, x = call("GET", "/api/vcr/users?q=dia", token=T); check("government email type", x["rows"][0]["email_type"] == "government" and x["rows"][0]["marketing_opt_in"] == 0, x["rows"])
+s, st = call("GET", "/api/vcr/stats", token=T); check("stats rows", s == 200 and len(st["rows"]) == 4 and st["columns"][0] == "registered_at", st.get("columns"))
+# API pull against a mock CSA server
+mock_port = os.environ.get("CSA_MOCK_PORT")
+if mock_port:
+    seen = []
+    PAGES = {None: {"data": [{"id": "p%d" % i, "email": "pull%d@example.org" % i, "first_name": "Pull%d" % i, "role": "Student", "registered_at": "2026-10-%02dT02:00:00Z" % (i + 1),
+                              "updated_at": "2026-10-%02dT02:00:00Z" % (i + 1)} for i in range(3)], "next_cursor": "page2"},
+             "page2": {"data": [{"id": "u1", "email": "ana@uni.edu.au", "country": "NZ", "updated_at": "2026-12-06T00:00:00Z"}], "next_cursor": None}}
+    class Mock(BaseHTTPRequestHandler):
+        def do_GET(self):
+            q = parse_qs(urlparse(self.path).query); seen.append(q)
+            if self.headers.get("Authorization") != "Bearer " + os.environ.get("CSA_MOCK_TOKEN", "mock-token"):
+                self.send_response(401); self.end_headers(); return
+            page = PAGES[None] if "updated_since" not in q else {"data": [], "next_cursor": None}
+            if q.get("cursor"):
+                page = PAGES[q["cursor"][0]]
+            b = json.dumps(page).encode(); self.send_response(200); self.send_header("Content-Type", "application/json"); self.end_headers(); self.wfile.write(b)
+        def log_message(self, *a):
+            pass
+    srv = HTTPServer(("127.0.0.1", int(mock_port)), Mock); threading.Thread(target=srv.serve_forever, daemon=True).start()
+    s, x = call("POST", "/api/vcr/sync", {}, token=T); check("pull: two pages", s == 200 and x["received"] == 4 and x["created"] == 3 and x["updated"] == 1, x)
+    s, x = call("GET", "/api/vcr/users?q=ana", token=T); check("pull updates existing person, keeps other fields", x["rows"][0]["country"] == "NZ" and x["rows"][0]["source"] == "linkedin", x["rows"])
+    s, x = call("POST", "/api/vcr/sync", {}, token=T); check("pull: incremental since cursor", s == 200 and x["received"] == 0 and seen[-1].get("updated_since") == ["2026-12-06T00:00:00Z"], (x, seen[-1]))
+    s, ig = call("GET", "/api/vcr/integration", token=T); check("integration status", ig["pull_configured"] and ig["webhook_configured"] and ig["last_pull"] and ig["log"][0]["kind"] == "pull", ig)
+    srv.shutdown()
+else:
+    print("  (skipped API pull tests: set CSA_MOCK_PORT)")
+# permissions + export + delete
+s, x = call("GET", "/api/vcr/stats", token=VT); check("staff default: no VCR access", s == 403)
+s, x = call("GET", "/api/vcr/users/export.csv", token=PVT, raw=True); check("no VCR access for ProLearn-only viewer", s == 403)
+s, x = call("GET", "/api/vcr/users/export.csv?role=student", token=mgl["token"], raw=True); check("manager can export users", s == 200 and b"ana@uni.edu.au" in x and b"ben@gmail.com" not in x)
+s, x = call("POST", "/api/vcr/import", {}, token=mgl["token"]); check("manager cannot import (view only)", s == 403)
+s, x = call("DELETE", "/api/vcr/users/%d" % ben["id"], token=T); s2, y = call("GET", "/api/vcr/users", token=T); check("remove a person", s == 200 and y["total"] == (7 if mock_port else 4) - 1, y["total"])
+
 # ---- Import (multipart) using the user's real yearly files
 import uuid
 def upload(path, fields, token, url="/api/coursera/import"):
@@ -209,6 +394,6 @@ s, cl = call("GET", "/api/coursera/courses", token=T); check("no duplicate weeks
 s, x = upload(sys.argv[0], {"dry_run": "1"}, T); check("bad file rejected", s == 400, x)
 s, x = call("POST", "/api/admin/demo", {"scope": "coursera", "action": "clear", "confirm": "CONFIRM"}, token=T)
 s, x = call("POST", "/api/admin/demo", {"scope": "coursera", "action": "load", "confirm": "CONFIRM"}, token=T); check("reload bundled data", s == 200, x)
-s, sysinfo = call("GET", "/api/admin/system", token=T); check("system info", s == 200 and sysinfo["counts"]["cs_courses"] == 18 and sysinfo["counts"]["cs_weekly"] == 1123 and sysinfo["counts"]["cs_specs"] == 9 and sysinfo["counts"]["cs_reports"] == 2, sysinfo)
+s, sysinfo = call("GET", "/api/admin/system", token=T); check("system info", s == 200 and sysinfo["counts"]["cs_courses"] == 18 and sysinfo["counts"]["cs_weekly"] == 1123 and sysinfo["counts"]["cs_specs"] == 9 and sysinfo["counts"]["cs_reports"] == 2 and sysinfo["counts"]["pl_courses"] == 1, sysinfo)
 print("\n%d failure(s)" % len(fails), fails)
 sys.exit(1 if fails else 0)

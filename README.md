@@ -1,9 +1,11 @@
 # Cyber Skills Academy
 
-Internal web app for the Cyber Skills Academy team. It focuses on one job, monitoring the Academy's courses and specialisations on Coursera, and has two parts:
+Internal web app for the Cyber Skills Academy team. It has four parts:
 
-1. **Coursera Monitoring** – running totals, Weekly Stats, End-of-Week Growth and insights for every Cyber Security course (from the weekly Coursera CSV/Excel export) and every specialisation (from the Specialization Overview Dashboard PDFs), plus a one-click Executive report in Word and PDF.
-2. **Accounts & Permissions** (admins only) – create accounts with a generated password and required email, choose Admin / Manager / Staff, and set each person's Coursera Monitoring access (no access / view / edit) and whether they may export CSV files and download reports. Password resets, "sign out everywhere", and an audit log of sign-ins and changes.
+1. **Coursera Monitoring** (red) – running totals, Weekly Stats, End-of-Week Growth and insights for every Cyber Security course (from the weekly Coursera CSV/Excel export) and every specialisation (from the Specialization Overview Dashboard PDFs), plus a one-click Executive report in Word and PDF.
+2. **ProLearn Monitoring** (purple) – enrolments and module completion for the ProLearn practical-extension courses, from two Moodle exports per course (participants list + completion report), cross-checked so only students are counted.
+3. **Virtual Cyber Range** (teal) – everyone who signs up for the free Macronis simulation on csa.mq.edu.au, delivered automatically by webhook and API (or CSV for now), with growth by day/week/month, audience pie charts and the simulation funnel.
+4. **Accounts & Permissions** (admins only) – create accounts with a generated password and required email, choose Admin / Manager / Staff, and set each person's access per module (no access / view / edit) and whether they may export. Password resets, "sign out everywhere", and an audit log of sign-ins and changes.
 
 Single service: a Python (Starlette) API that also serves the front end, with a PostgreSQL database. Ready for Railway.
 
@@ -25,6 +27,8 @@ Full step-by-step instructions: **[DEPLOY.md](DEPLOY.md)**. Architecture and mai
    | `ADMIN_USERNAME` | `admin` |
    | `ADMIN_PASSWORD` | a strong password (10+ characters, upper and lower case, a number) |
    | `ANTHROPIC_API_KEY` | *optional* – turns on AI PDF extraction and AI-written insights |
+   | `CSA_WEBHOOK_SECRET` | *optional* – shared secret for the csa.mq.edu.au webhook (Virtual Cyber Range) |
+   | `CSA_API_URL`, `CSA_API_TOKEN` | *optional* – the CSA export API, pulled every 15 minutes (`CSA_SYNC_MINUTES`) |
 
 5. **Settings → Networking → Generate Domain**, then open the URL and sign in as `admin`.
 
@@ -88,18 +92,39 @@ Pick the report date and the comparison date for All Courses (and optionally a s
 
 ---
 
+## ProLearn Monitoring
+
+1. **Manage courses → New course** for each practical extension (name; the Moodle course ID and short name fill in automatically from the file names).
+2. In Moodle, on the same day, download for that course:
+   - **Participants** › select all › *Download table data as* Excel/CSV (`courseid_<id>_participants`)
+   - **Reports › Activity completion** › *Download* CSV/Excel (`completion-<course>-<date>`)
+3. **Upload files** → choose the course → add both files → **Check files** → **Import**. The snapshot date is read from the completion file name.
+
+**Who is counted:** only students. If the participants file has a Roles column, "Student" counts. If not, a participant counts as a student when they also appear in the completion report (Moodle lists only learners there); teachers and managers do not. Test accounts can be excluded in **People & roles** or straight from a course's student list. The rule applies to all uploads, including past ones.
+
+**Each course page shows** enrolled students and change since the last upload (new / left / newly completed), completed (with date and "completed for N days"), in progress (modules done out of six), not started (no module completed), staff and other people not counted, the module-by-module completion, the trend over uploads, and every upload, which can be viewed or deleted. Lists can be exported to CSV with the download right.
+
+## Virtual Cyber Range
+
+Data arrives automatically once csa.mq.edu.au is connected (see **[docs/CSA_INTEGRATION.md](docs/CSA_INTEGRATION.md)**, written for the CSA web team):
+- **Webhook**: every sign-up and progress event is pushed in real time to `https://<app>/api/vcr/webhook`, signed with `CSA_WEBHOOK_SECRET`.
+- **API pull**: every 15 minutes the app fetches changes from `CSA_API_URL`, as a safety net.
+- **Import CSV**: until the API exists, upload a CSV export from the CSA back end. It is safe to re-import.
+
+The dashboard has period filters (30 days to all time, or custom), daily/weekly/monthly growth, this week/month vs the same days before, pie charts by role, source (UTM / referrer), email type and country, the simulation funnel (signed up → started → all six facilities → badge), and a searchable user list with CSV export.
+
 ## Accounts & Permissions
 
-Top navigation: **Home · Coursera Monitoring**. *Accounts & permissions* and *Administration* are in the avatar menu (top right), for admins only.
+Top navigation: **Home · Coursera Monitoring · ProLearn Monitoring · Virtual Cyber Range**. *Accounts & permissions* and *Administration* are in the avatar menu (top right), for admins only.
 
-| | Coursera Monitoring | Export CSV files / download reports |
-|---|---|---|
-| **Admin** | full (plus Accounts and Administration) | yes |
-| **Manager** (default) | view | yes |
-| **Staff** (default) | view | no |
+| | Coursera Monitoring | ProLearn Monitoring | Virtual Cyber Range |
+|---|---|---|---|
+| **Admin** | full | full | full |
+| **Manager** (default) | view + export | view + export | view + export |
+| **Staff** (default) | view | no access | no access |
 
-- **View**: dashboards, tables and insights.
-- **Edit**: also upload data and PDFs, manage courses, specialisations and settings, AI insights, and the Executive report.
+- **View**: dashboards, tables and lists. **Edit**: uploads, imports, course and people management, reports, sync. **Export**: CSV downloads (and Coursera reports).
+- ProLearn and Virtual Cyber Range contain student names and emails, so staff get access only when an admin grants it.
 - Admins can change any of these per person. Every page is a real link, so you can right-click → *Open in new tab*.
 
 ---
@@ -115,12 +140,15 @@ backend/app/
   coursera.py    Coursera data, uploads, PDF snapshots, insights
   ai.py          optional Claude API calls (PDF extraction, insights)
   report.py      executive report (figures, Word + PDF files)
+  prolearn.py    ProLearn Monitoring (Moodle participants + completion exports)
+  vcr.py         Virtual Cyber Range (csa.mq.edu.au webhook, API pull, CSV)
   people.py      sign-in, accounts & permissions, audit log
   permissions.py module access levels and role defaults
   seed.py        starting data (bundled Coursera files, specialisation names)
 frontend/        plain ES modules + CSS, no build step (charts are hand-built SVG)
 seed_data/       starting Coursera exports (Cyber Security courses only)
-tests/smoke.py   end-to-end API test (94 checks, incl. uploading the full 2025/2026 exports and a real specialisation PDF)
+tests/smoke.py   end-to-end API test (166 checks across all modules)
+docs/            ARCHITECTURE.md (maintenance guide) and CSA_INTEGRATION.md (contract for the CSA web team)
 ```
 
 Security notes: all API routes need a signed-in session; passwords are hashed with scrypt; repeated failed sign-ins are locked out for 15 minutes; there must always be at least one active admin; the strict Content-Security-Policy blocks inline scripts; and user text is never inserted as HTML.

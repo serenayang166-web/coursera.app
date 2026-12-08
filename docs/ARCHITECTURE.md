@@ -25,11 +25,13 @@ Contents
 
 ## 1. Purpose and scope
 
-Cyber Skills Academy is an internal tool for the Cyber Skills Academy team, with two modules:
+Cyber Skills Academy is an internal tool for the Cyber Skills Academy team, with four modules:
 
 | Module | What it does |
 |---|---|
 | **Coursera Monitoring** | Turns weekly Coursera exports (CSV/XLSX) and Specialization Overview Dashboard PDFs into running totals, a Weekly Stats table, an End-of-Week Growth table and insights, and produces the Executive report in Word and PDF. |
+| **ProLearn Monitoring** (purple) | Per course, combines two Moodle exports (participants list + completion report) into enrolled students, growth since the previous upload, and who has completed, is in progress or has not started. Staff and managers are not counted. |
+| **Virtual Cyber Range** (teal) | Sign-ups for the free Macronis simulation on csa.mq.edu.au, received by webhook, pulled from the CSA API on a schedule, or imported from CSV. Growth by day/week/month, audience pie charts, simulation funnel, user list. |
 | **Accounts & Permissions** (admins only) | Create accounts (name, username, generated password, required email), roles, per-person permissions (view / edit / download), password resets, sign-out everywhere, audit log. |
 
 Out of scope: public access, self sign-up, email notifications, general file storage. These are deliberate omissions that keep the system small.
@@ -78,6 +80,7 @@ csa-hub/
 ├── DEPLOY.md                step-by-step deployment
 ├── README.md                feature overview
 ├── docs/ARCHITECTURE.md     this file
+├── docs/CSA_INTEGRATION.md  data contract for the csa.mq.edu.au web team (webhook + export API)
 ├── backend/
 │   ├── requirements.txt     pinned Python dependencies
 │   └── app/
@@ -89,6 +92,8 @@ csa-hub/
 │       ├── permissions.py   modules, access levels, role defaults, effective permissions
 │       ├── coursera.py      Coursera data, uploads, specialisation PDFs, insights
 │       ├── report.py        executive report: figures, Word + PDF, stored files
+│       ├── prolearn.py      ProLearn Monitoring (Moodle participants + completion exports)
+│       ├── vcr.py           Virtual Cyber Range Monitoring (csa.mq.edu.au webhook, API pull, CSV)
 │       ├── ai.py            Claude API calls (optional)
 │       ├── assets/logo.png  logo used in the Word/PDF report
 │       └── seed.py          starting data (bundled Coursera files, specialisation names)
@@ -102,7 +107,7 @@ csa-hub/
 │       ├── ui.js            DOM helper h(), table, modal, forms, badges, avatars
 │       ├── charts.js        SVG charts (line, bar, sparkline...)
 │       ├── metrics.js       Coursera table calculations (pure functions)
-│       └── pages/           home, login, coursera, accounts, admin
+│       └── pages/           home, login, coursera, prolearn, vcr, accounts, admin
 ├── seed_data/               Coursera exports filtered to the 18 CSA courses
 └── tests/
     ├── smoke.py             end-to-end API test (run against a live server)
@@ -124,7 +129,7 @@ csa-hub/
 | Process model | **1 uvicorn worker** (see below) |
 | Health check | `GET /api/health` → `{"status":"ok"}` (also checks the DB) |
 
-**Why one worker:** on start-up the app creates tables, runs migrations and loads the starting data once. Several workers starting together could race. One async worker with a thread pool comfortably serves an internal team. To scale up, first move bootstrap into a separate release command (§12.5), then raise the worker count.
+**Why one worker:** on start-up the app creates tables, runs migrations and loads the starting data once. Several workers starting together could race. One async worker with a thread pool comfortably serves an internal team. To scale up, first move bootstrap into a separate release command, then raise the worker count (see §12.7).
 
 **Environment variables** – see `.env.example`:
 
@@ -134,6 +139,8 @@ csa-hub/
 | `SECRET_KEY` | Signs sign-in tokens. Missing → generated once and stored in `settings` |
 | `ADMIN_USERNAME` / `ADMIN_PASSWORD` / `ADMIN_EMAIL` | First admin; only used while no admin exists |
 | `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL` | Optional AI features |
+| `CSA_WEBHOOK_SECRET` | Shared secret for the csa.mq.edu.au webhook (webhook is off until set) |
+| `CSA_API_URL`, `CSA_API_TOKEN`, `CSA_SYNC_MINUTES` | Scheduled pull from the CSA export API (off until URL and token are set; default every 15 min, minimum 5) |
 | `FRONTEND_DIR`, `SEED_DATA_DIR` | Override paths (rarely needed) |
 
 ---
@@ -180,6 +187,8 @@ Each step is idempotent and runs only once per database.
 | `coursera.py` | Builds the Coursera **matrix** for courses and specialisations, CSV/XLSX parsing and import planning, specialisation PDF analyse/import (`heuristic_dashboard` + AI), insights (rules + AI, cached), course/spec management, CSV export. |
 | `report.py` | Executive report: `build()` computes the figures and narrative for the chosen dates (shared by preview and files), `to_docx()` (python-docx) and `to_pdf()` (reportlab) render them, `save_file()` stores them in `cs_report_files` (same name overwrites), `history()`, download and delete. |
 | `ai.py` | Thin HTTP client for the Claude Messages API (`anthropic-version: 2023-06-01`), with JSON-only prompts and parsing. |
+| `prolearn.py` | ProLearn Monitoring: Moodle file parsers, the student/staff classification, per-snapshot summaries, upload check/import, courses, people & roles, CSV export (§7.6). |
+| `vcr.py` | Virtual Cyber Range: record normalisation, webhook (HMAC), scheduled pull (background thread started from the app's lifespan), CSV import, stats, users, export (§7.7). |
 | `seed.py` | Starting data. Coursera course data is **real** (from `seed_data/`); specialisations are the real names without figures. |
 
 ---
@@ -209,6 +218,21 @@ All tables are created in `db.py`. Foreign keys use `ON DELETE CASCADE` for chil
 | `cs_reports` | `course_date`, `prev_date`, `spec_date`, `spec_prev_date`, `docx_file_id`, `pdf_file_id`, `totals`, who, when | One row per generation; the history shows the latest per report date |
 | `cs_report_files` | `name` (unique), `ext`, `mime`, `size`, `data` (BYTEA/BLOB) | Word and PDF files of the reports |
 | `cs_import_log` | rows imported or skipped, weeks covered, who, when | Upload history |
+
+### 6.3 ProLearn
+| Table | Key columns | Notes |
+|---|---|---|
+| `pl_courses` | `name` (unique), `moodle_id`, `short_name`, `launch_date` | One per practical-extension course |
+| `pl_snapshots` | `course_pk`, `snapshot_date` (unique together), file names, `has_roles`, `has_access`, `modules` (JSON) | One upload = participants list + completion report of the same day |
+| `pl_snapshot_people` | `snapshot_pk`, `email`, names, `roles`, `in_participants`, `in_completion`, `modules_done/total`, `module_status` (JSON), `course_complete`, `completed_at` | Raw facts only; who counts as a student is decided when reading |
+| `pl_person_roles` | `email` (unique), `role` (student/staff/exclude), `note` | Manual exceptions; apply to every course and snapshot |
+
+### 6.4 Virtual Cyber Range
+| Table | Key columns | Notes |
+|---|---|---|
+| `vcr_users` | `external_id` (CSA id, unique), `email` (unique), names, `role`, `marketing_opt_in`, `source`/`medium`/`campaign`/`referrer`, `country`, `email_type`, `registered_at`, simulation progress, `first_via`/`last_via` | One row per person; upserted by CSA id, then email |
+| `vcr_sync_log` | `kind` (webhook/pull/csv), `status`, counts, `error` | Shown on *CSA connection* |
+| `settings` | `vcr_pull_cursor`, `vcr_last_pull`, `vcr_last_webhook` | Pull cursor = largest `updated_at` received |
 
 ---
 
@@ -247,11 +271,23 @@ Source: Coursera's *Specialization Overview Dashboard* PDF. It shows four headli
 - Rule-based insights are always available. They are computed from `summarise()`: top driver, acceleration and slowdown (last 4 vs previous 4 periods), conversion against domain (4-week window, pp), lowest completion, start rate below 60 % (courses only), new launches, stale data.
 - AI insights are generated on request by an editor from the same statistics, and cached in `cs_insights` under a hash of the data (`data_version`). New data invalidates the cache automatically.
 
+### 7.6 ProLearn Monitoring
+- **Upload:** pick the course, add the Moodle *participants list* (Participants › Download table data) and the *completion report* (Reports › Activity completion › Download), both from the same day. `POST /prolearn/upload/check` returns the cross-check; `/upload/import` stores it. The snapshot date comes from the form, else from the completion file name (`completion-<short>-YYYYMMDD_hhmm`), else today. Same course + date replaces the earlier upload.
+- **Who counts as a student** (`prolearn.classify`, decided on every read): (1) a rule in People & roles; (2) the participants file's Roles column, if present ("Student" → student); (3) otherwise a participant who is also in the completion report is a student (Moodle lists only learners there) and everyone else is staff/manager. People only in the completion report are flagged and not counted as enrolled.
+- **Guards:** a participants file named `courseid_<n>` for another Moodle course id is refused; no overlap between the two files is refused (different courses); a different completion short name is a warning. Empty Moodle id / short name are filled in from the file names on the first import.
+- **Status per student:** completed (course complete, or every module done), in progress (some modules), not started (none). Module values starting with "Completed" count as done (except "fail grade"); dates like "Monday, 8 December 2026, 3:52 PM" are parsed. "Completed for" = days since the completion date. The export has no last-access column, so "not started" means "no module completed"; if the participants file has *Last access to course*, it is shown.
+- **Growth:** enrolled at each upload, change since the previous upload, new / left / newly completed students (by email). The overview carries each course's last value forward to compute the all-courses total.
+
+### 7.7 Virtual Cyber Range
+- **Ingest** (contract: `docs/CSA_INTEGRATION.md`): `normalise()` maps field-name variants, `upsert_people()` matches by CSA id then email, and a missing field never overwrites a stored value. Webhook: HMAC-SHA256 over `"<ts>.<body>"`, 5-minute window. Pull: `updated_since` cursor + `next_cursor` paging, lock so only one runs at a time, log entry per run. CSV: dry run first.
+- **Derived at ingest:** `source` = UTM source, else referrer host (without www), else "Direct / unknown"; `email_type` = education / government / personal / organisation from the domain; role normalised to student / industry_professional / educator / other.
+- **Dashboard:** `/vcr/stats` returns compact rows; the browser groups them by day, week (Monday) or month in the viewer's time zone and computes period-vs-previous-period, this week/month vs the same days of the last week/month, donuts (top 6 + "Other"), and the funnel.
+
 ---
 
 ## 8. Permissions
 
-Each person has an access level for **Coursera Monitoring** (`none` < `view` < `edit`) plus a separate **download** right (`permissions.py`).
+Each person has an access level per module (**Coursera Monitoring**, **ProLearn Monitoring**, **Virtual Cyber Range**: `none` < `view` < `edit`) plus a separate **download** right per module (`permissions.py`). ProLearn edit = create courses, upload files, set people roles; download = student CSV. VCR edit = import CSV, sync, remove people, see the connection page; download = user CSV.
 
 | Level | Allows |
 |---|---|
@@ -260,7 +296,7 @@ Each person has an access level for **Coursera Monitoring** (`none` < `view` < `
 | download | CSV exports and downloading executive reports |
 
 - **Admin** role: always full access, plus Accounts and Administration.
-- **Manager** default: view + download. **Staff** (`member`) default: view.
+- **Manager** default: view + download in all three modules. **Staff** (`member`) default: Coursera view only. ProLearn and Virtual Cyber Range contain personal data (names, emails), so staff get them only when an admin grants it.
 - An admin can override these per person. Overrides are stored as JSON in `staff.permissions`; `effective()` = role defaults overlaid with the overrides. Overrides for removed modules (`pm`, `kb`) are ignored when read and rejected when saved.
 - At `none` the module disappears from that person's navigation and home page, and its API returns 403.
 
@@ -302,6 +338,28 @@ All endpoints are JSON and need `Authorization: Bearer <token>`, except login an
 | GET | `/api/coursera/report/files/{id}` | Word or PDF file as attachment (download right) |
 | DELETE | `/api/coursera/report/{id}` | delete that report date and its files (edit) |
 
+### ProLearn (module `prolearn`)
+| Method | Path | Notes |
+|---|---|---|
+| GET | `/api/prolearn/overview` | courses with per-upload series, all-courses totals, dates |
+| POST, PUT, DELETE | `/api/prolearn/courses`, `/api/prolearn/courses/{id}` | course management (edit) |
+| GET | `/api/prolearn/courses/{id}?snapshot=` | one course: series, uploads, current snapshot with students, not counted, changes, module counts |
+| GET | `/api/prolearn/courses/{id}/export.csv?snapshot=&list=all\|completed\|in_progress\|not_started` | download right |
+| POST | `/api/prolearn/upload/check`, `/api/prolearn/upload/import` | multipart `course_pk`, `participants`, `completion`, optional `snapshot_date` (edit) |
+| DELETE | `/api/prolearn/snapshots/{id}` | edit |
+| GET, PUT | `/api/prolearn/roles` | list; `{email, role: student\|staff\|exclude\|auto, note}` (edit) |
+
+### Virtual Cyber Range (module `vcr`)
+| Method | Path | Notes |
+|---|---|---|
+| POST | `/api/vcr/webhook` | **public**, signed with `CSA_WEBHOOK_SECRET` (see docs/CSA_INTEGRATION.md) |
+| GET | `/api/vcr/stats` | compact rows for the dashboard |
+| GET | `/api/vcr/users?q=&role=&source=&country=&email_type=&status=&from=&to=&sort=&dir=&limit=&offset=` | paged list |
+| GET | `/api/vcr/users/export.csv` | same filters, download right |
+| DELETE | `/api/vcr/users/{id}` | edit |
+| POST | `/api/vcr/import` | multipart `file`, `dry_run` 1/0 (edit) |
+| GET, POST | `/api/vcr/integration`, `/api/vcr/sync` `{full}` | connection status and sync now (edit) |
+
 ### Accounts (admin role)
 | Method | Path | Notes |
 |---|---|---|
@@ -334,10 +392,14 @@ The router (`main.js`) maps `location.hash` to a page module. **Every page has i
 | `#/coursera/specs`, `#/coursera/specs/{id}` | All Specialisations |
 | `#/coursera/report` | Executive report (edit) |
 | `#/coursera/upload`, `#/coursera/pdf`, `#/coursera/manage` | Upload data, Upload PDF, Manage & settings (edit) |
+| `#/prolearn`, `#/prolearn/course/{id}[/{snapshotId}]` | ProLearn overview; one course (optionally an earlier upload) |
+| `#/prolearn/upload[/{courseId}]`, `#/prolearn/courses`, `#/prolearn/people` | Upload files, Manage courses, People & roles (edit) |
+| `#/vcr`, `#/vcr/users` | Free-simulation dashboard; users list |
+| `#/vcr/import`, `#/vcr/connection` | Import CSV, CSA connection (edit) |
 | `#/accounts`, `#/accounts/u/{id}`, `#/accounts/matrix`, `#/accounts/audit` | Accounts list, one person, permission matrix, audit log (admin) |
 | `#/admin` | Administration (admin) |
 
-Top navigation: **Home · Coursera Monitoring**. Accounts & permissions and Administration are in the avatar menu.
+Top navigation: **Home · Coursera Monitoring · ProLearn Monitoring · Virtual Cyber Range** (each only when permitted). Accounts & permissions and Administration are in the avatar menu.
 
 Rules for new UI:
 - A clickable item that goes somewhere is an `<a href>`, never a `div` with `onclick`. For table rows, use `table({ rowHref })`.
@@ -350,9 +412,11 @@ Rules for new UI:
 | `main.js` | Shell (top bar shows only permitted modules), router with per-module guard, session-expiry handling, first-sign-in "Complete your account", `ctx` helpers (`isAdmin`, `can(module, level)`, `canDownload(module)`) |
 | `api.js` | `api.get/post/put/patch/del/upload/blob`; on 401 shows sign-in |
 | `ui.js` | `h`, `table` (sortable, `rowHref`), `formModal`, `modal`, `confirmDialog`, `toast`, `kpi`, `card`, `badge`, `avatar`, `segmented`, `tabs`, `download`, formatters `fmt.*` |
-| `charts.js` | `lineChart` (hover tooltip, clickable legend, `onPick`), `barChart`, `sparkline`, colour palettes (other chart types are unused leftovers) |
+| `charts.js` | `lineChart` (hover tooltip, clickable legend, `onPick`), `barChart` (`titleFormat` for tooltips), `donut` (top 6 + Other, legend with counts and %, `onPick`; validated colour-blind-safe `CATEGORICAL` palette), `sparkline` |
 | `metrics.js` | Pure Coursera calculations (no DOM) |
 | `pages/coursera.js` | Coursera module with its own left sidebar: dashboards, upload, PDF flow, manage, executive report |
+| `pages/prolearn.js` | ProLearn module (purple, `.mod.pl`): overview, course page with student lists and role selector, upload check/import, manage courses, people & roles |
+| `pages/vcr.js` | Virtual Cyber Range module (teal, `.mod.vr`): dashboard (filters, growth, donuts, funnel), users (server-side paging), import CSV, CSA connection |
 | `pages/accounts.js` | Accounts list, create/edit account with permission editor, person page with security actions, permission matrix, audit log |
 | `pages/admin.js`, `home.js`, `login.js` | |
 
@@ -360,7 +424,7 @@ Rules for new UI:
 Each page is an `async function page(ctx)` that fetches data and returns a DOM element. UI state that should survive a re-render (chart metric, filters, as-of date) lives in a small module-level object (`state` in `coursera.js`).
 
 ### 10.5 Styling
-Brand theme at the end of `app.css`: red `#D6001C` (dark `#A6192E`, light `#FDE8EB`), charcoal `#2B2F36`, white background, Segoe UI. Layouts collapse to one column under 700–1100 px.
+Brand theme at the end of `app.css`: red `#D6001C` (dark `#A6192E`, light `#FDE8EB`), charcoal `#2B2F36`, white background, Segoe UI. Module colours re-define `--red/--red-d/--red-l` inside the module wrapper: ProLearn purple `#6B2FB3` (`.pl`), Virtual Cyber Range teal `#0F766E` (`.vr`); up/down changes keep green/red there. Layouts collapse to one column under 700–1100 px.
 
 ---
 
@@ -406,17 +470,21 @@ Use Railway's Postgres backups, or `pg_dump` / `psql` (see DEPLOY.md). Everythin
 ### 12.5 Resetting Coursera data
 Administration page, or `POST /api/admin/demo` with scope `coursera`. *Clear* deletes courses, weekly data, specialisations, snapshots and PDF history (reports are kept). *Reload* re-imports the bundled files and recreates the specialisation list.
 
-### 12.6 Scaling notes
+### 12.6 Privacy
+ProLearn and Virtual Cyber Range store names and emails. Access is off for staff by default; exports need the download right. A VCR person can be removed (privacy request); delete them on csa.mq.edu.au too or a full re-sync brings them back. A ProLearn course and all its uploads can be deleted.
+
+### 12.7 Scaling notes
 Expected load is tens of users. If you ever need more than one worker:
 1. Move `bootstrap()` into a release/pre-deploy command.
-2. Move the login throttle to the database or Redis.
+2. Move the login throttle to the database or Redis, and run the Virtual Cyber Range pull in only one worker (or as a cron job calling `POST /api/vcr/sync`).
 3. Then raise the worker count.
 
 ---
 
 ## 13. Testing
 
-- `tests/smoke.py BASE_URL ADMIN_PASSWORD 2025.csv 2026.xlsx` runs 94 end-to-end checks against a running server: auth, the Coursera matrix against known real figures (for example, Cyber Security: Essentials = 5,276 cumulative enrolments in the week of 27 Jul 2026), uploads of the two real yearly exports (idempotent), the specialisation PDF flow using `tests/fixtures/specialization_overview_dashboard.pdf` (9,193 / 1,436 / 248 / 126), account management (generated passwords, email rules, permission enforcement, session revocation, audit log), the removed endpoints returning 404, and the executive report (figures, Word/PDF validity, overwrite, history, download right, delete).
+- `tests/smoke.py BASE_URL ADMIN_PASSWORD 2025.csv 2026.xlsx` runs 166 end-to-end checks against a running server: auth, the Coursera matrix against known real figures (for example, Cyber Security: Essentials = 5,276 cumulative enrolments in the week of 27 Jul 2026), uploads of the two real yearly exports (idempotent), the specialisation PDF flow (`tests/fixtures/specialization_overview_dashboard.pdf`), account management and permissions, the executive report, **ProLearn** (synthetic Moodle files generated in the test: cross-check, roles column, wrong-course guards, growth/new/left/newly completed, exclusions, export, permissions) and **Virtual Cyber Range** (webhook signatures and replay window, progress events, batch, CSV dry run/import, filters, export, permissions; API pull against a mock CSA server when `CSA_MOCK_PORT` is set).
+- Start the server with `CSA_WEBHOOK_SECRET=test-webhook-secret`, `CSA_API_URL=http://127.0.0.1:<port>/api/registrations`, `CSA_API_TOKEN=mock-token`, `CSA_SYNC_START_DELAY=99999` and run the test with `CSA_MOCK_PORT=<port>`.
 - Run it on a **fresh** database (it changes data). It passes on SQLite and PostgreSQL 16.
 - `tests/run_pg_cli.py` is a **test-only** harness that runs the app against PostgreSQL through the `psql` command line. It was used where psycopg2 couldn't be installed, and production never uses it.
 - **Before every release:** run the smoke test on PostgreSQL, then click through All Courses, All Specialisations, Upload your PDF and Executive report, and use right-click → open in new tab.
@@ -462,3 +530,5 @@ Expected load is tens of users. If you ever need more than one worker:
 - No email notifications. Temporary passwords must be passed on by the admin (copy button), not emailed by the app.
 - PDF extraction depends on PDF quality and should always be reviewed (the UI requires that review step).
 - Report files are kept in the database; that is fine for hundreds of reports.
+- ProLearn "not started" means no module completed: Moodle's exports do not say whether someone opened the course unless the participants file includes *Last access to course*.
+- The Virtual Cyber Range dashboard aggregates in the browser; that stays fast up to roughly 100,000 sign-ups. Beyond that, move the grouping to SQL.
