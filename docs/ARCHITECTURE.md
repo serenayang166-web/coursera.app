@@ -31,7 +31,7 @@ Cyber Skills Academy is an internal tool for the Cyber Skills Academy team, with
 |---|---|
 | **Coursera Monitoring** | Turns weekly Coursera exports (CSV/XLSX) and Specialization Overview Dashboard PDFs into running totals, a Weekly Stats table, an End-of-Week Growth table and insights, and produces the Executive report in Word and PDF. |
 | **ProLearn Monitoring** (purple) | Per course, combines two Moodle exports (participants list + completion report) into enrolled students, growth since the previous upload, and who has completed, is in progress or has not started. Staff and managers are not counted. |
-| **Virtual Cyber Range** (teal) | Sign-ups for the free Macronis simulation on csa.mq.edu.au, received by webhook, pulled from the CSA API on a schedule, or imported from CSV. Growth by day/week/month, audience pie charts, simulation funnel, user list. |
+| **Virtual Cyber Range** (teal) | Sign-ups for the free Foundation (Macronis) simulation and "Register Interest" clicks on csa.mq.edu.au, read from the csa.mq.edu.au Tracking API on a schedule (webhook and CSV import as alternatives). Growth by day/week/month, audience pie charts, saved progress, user list, register-interest per course. |
 | **Accounts & Permissions** (admins only) | Create accounts (name, username, generated password, required email), roles, per-person permissions (view / edit / download), password resets, sign-out everywhere, audit log. |
 
 Out of scope: public access, self sign-up, email notifications, general file storage. These are deliberate omissions that keep the system small.
@@ -93,7 +93,7 @@ csa-hub/
 │       ├── coursera.py      Coursera data, uploads, specialisation PDFs, insights
 │       ├── report.py        executive report: figures, Word + PDF, stored files
 │       ├── prolearn.py      ProLearn Monitoring (Moodle participants + completion exports)
-│       ├── vcr.py           Virtual Cyber Range Monitoring (csa.mq.edu.au webhook, API pull, CSV)
+│       ├── vcr.py           Virtual Cyber Range Monitoring (csa.mq.edu.au Tracking API, webhook, CSV)
 │       ├── ai.py            Claude API calls (optional)
 │       ├── assets/logo.png  logo used in the Word/PDF report
 │       └── seed.py          starting data (bundled Coursera files, specialisation names)
@@ -140,7 +140,7 @@ csa-hub/
 | `ADMIN_USERNAME` / `ADMIN_PASSWORD` / `ADMIN_EMAIL` | First admin; only used while no admin exists |
 | `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL` | Optional AI features |
 | `CSA_WEBHOOK_SECRET` | Shared secret for the csa.mq.edu.au webhook (webhook is off until set) |
-| `CSA_API_URL`, `CSA_API_TOKEN`, `CSA_SYNC_MINUTES` | Scheduled pull from the CSA export API (off until URL and token are set; default every 15 min, minimum 5) |
+| `CSA_API_URL`, `CSA_API_TOKEN`, `CSA_SYNC_MINUTES` | Scheduled read of the csa.mq.edu.au Tracking API (`https://csa.mq.edu.au/api/v1`; off until URL and key are set; default every 15 min, minimum 5). The key lives only in Railway Variables |
 | `FRONTEND_DIR`, `SEED_DATA_DIR` | Override paths (rarely needed) |
 
 ---
@@ -188,7 +188,7 @@ Each step is idempotent and runs only once per database.
 | `report.py` | Executive report: `build()` computes the figures and narrative for the chosen dates (shared by preview and files), `to_docx()` (python-docx) and `to_pdf()` (reportlab) render them, `save_file()` stores them in `cs_report_files` (same name overwrites), `history()`, download and delete. |
 | `ai.py` | Thin HTTP client for the Claude Messages API (`anthropic-version: 2023-06-01`), with JSON-only prompts and parsing. |
 | `prolearn.py` | ProLearn Monitoring: Moodle file parsers, the student/staff classification, per-snapshot summaries, upload check/import, courses, people & roles, CSV export (§7.6). |
-| `vcr.py` | Virtual Cyber Range: record normalisation, webhook (HMAC), scheduled pull (background thread started from the app's lifespan), CSV import, stats, users, export (§7.7). |
+| `vcr.py` | Virtual Cyber Range: record normalisation (camelCase, nested `profile`), Tracking API sync (background thread started from the app's lifespan), register interest, course names, webhook (HMAC), CSV import, stats, users, export (§7.7). |
 | `seed.py` | Starting data. Coursera course data is **real** (from `seed_data/`); specialisations are the real names without figures. |
 
 ---
@@ -230,9 +230,12 @@ All tables are created in `db.py`. Foreign keys use `ON DELETE CASCADE` for chil
 ### 6.4 Virtual Cyber Range
 | Table | Key columns | Notes |
 |---|---|---|
-| `vcr_users` | `external_id` (CSA id, unique), `email` (unique), names, `role`, `marketing_opt_in`, `source`/`medium`/`campaign`/`referrer`, `country`, `email_type`, `registered_at`, simulation progress, `first_via`/`last_via` | One row per person; upserted by CSA id, then email |
+| `vcr_users` | `external_id` (CSA visitor id, unique), `email` (unique), names, `role` + raw `audience`, `institution`, `study_level`, `industry_sector`, `organisation`, `courses_clicked` (JSON list), `marketing_opt_in`, `privacy_version`, `registered_at`, `saved_at`, `last_seen_at`, `source`/`medium`/`campaign`/`referrer`, `country`, `email_type`, simulation progress, `first_via`/`last_via` | One row per person; upserted by CSA id, then email; the first CSA id is kept |
+| `vcr_interest` | `course_id` + `email` (unique together), names, `audience`/`role`, institution/study level/sector/organisation, `marketing_opt_in`, `created_at` | Register Interest details |
+| `vcr_interest_counts` | `course_id`, `count`, `taken_at` | One point per sync where a course's click count changed |
+| `vcr_courses` | `course_id` (unique), `name`, `updated_by` | Readable names; auto-created from the id, editable |
 | `vcr_sync_log` | `kind` (webhook/pull/csv), `status`, counts, `error` | Shown on *CSA connection* |
-| `settings` | `vcr_pull_cursor`, `vcr_last_pull`, `vcr_last_webhook` | Pull cursor = largest `updated_at` received |
+| `settings` | `vcr_last_pull`, `vcr_last_webhook` | Shown as "last synced" |
 
 ---
 
@@ -279,7 +282,8 @@ Source: Coursera's *Specialization Overview Dashboard* PDF. It shows four headli
 - **Growth:** enrolled at each upload, change since the previous upload, new / left / newly completed students (by email). The overview carries each course's last value forward to compute the all-courses total.
 
 ### 7.7 Virtual Cyber Range
-- **Ingest** (contract: `docs/CSA_INTEGRATION.md`): `normalise()` maps field-name variants, `upsert_people()` matches by CSA id then email, and a missing field never overwrites a stored value. Webhook: HMAC-SHA256 over `"<ts>.<body>"`, 5-minute window. Pull: `updated_since` cursor + `next_cursor` paging, lock so only one runs at a time, log entry per run. CSV: dry run first.
+- **Ingest** (details: `docs/CSA_INTEGRATION.md`): `normalise()` snake-cases keys, lifts nested `profile` / `utm` / `simulation` objects and maps field-name variants; `upsert_people()` matches by CSA id then email, keeps the first CSA id, merges `courses_clicked`, and a missing field never overwrites a stored value. Sync (`pull`): `GET /admin/visitors?limit=100` following `nextBefore` until null (full read every time; the API has no "changed since"), then `GET /admin/course-interest` (`upsert_interest`: a count point only when a course's number changes, details upserted by course + email, course names auto-created). A lock lets only one sync run at a time; each run is logged. Webhook: HMAC-SHA256 over `"<ts>.<body>"`, 5-minute window. CSV: dry run first.
+- **Panels follow the data:** source, country and simulation-completion panels show only when some stored record has those fields; otherwise a note lists what CSA does not send yet. Without completion data the funnel is *Signed up → Saved their progress*.
 - **Derived at ingest:** `source` = UTM source, else referrer host (without www), else "Direct / unknown"; `email_type` = education / government / personal / organisation from the domain; role normalised to student / industry_professional / educator / other.
 - **Dashboard:** `/vcr/stats` returns compact rows; the browser groups them by day, week (Monday) or month in the viewer's time zone and computes period-vs-previous-period, this week/month vs the same days of the last week/month, donuts (top 6 + "Other"), and the funnel.
 
@@ -354,11 +358,14 @@ All endpoints are JSON and need `Authorization: Bearer <token>`, except login an
 |---|---|---|
 | POST | `/api/vcr/webhook` | **public**, signed with `CSA_WEBHOOK_SECRET` (see docs/CSA_INTEGRATION.md) |
 | GET | `/api/vcr/stats` | compact rows for the dashboard |
-| GET | `/api/vcr/users?q=&role=&source=&country=&email_type=&status=&from=&to=&sort=&dir=&limit=&offset=` | paged list |
+| GET | `/api/vcr/users?q=&role=&source=&country=&email_type=&institution=&study_level=&industry_sector=&course=&status=(saved/not_saved/completed/not_completed)&from=&to=&sort=&dir=&limit=&offset=` | paged list |
+| GET | `/api/vcr/interest` | register interest: per-course clicks and change, count history, people, course names |
+| GET | `/api/vcr/interest/export.csv?course=` | download right |
+| PUT | `/api/vcr/courses` `{course_id, name}` | rename a course (edit) |
 | GET | `/api/vcr/users/export.csv` | same filters, download right |
 | DELETE | `/api/vcr/users/{id}` | edit |
 | POST | `/api/vcr/import` | multipart `file`, `dry_run` 1/0 (edit) |
-| GET, POST | `/api/vcr/integration`, `/api/vcr/sync` `{full}` | connection status and sync now (edit) |
+| GET, POST | `/api/vcr/integration`, `/api/vcr/sync` | connection status and sync now (edit) |
 
 ### Accounts (admin role)
 | Method | Path | Notes |
@@ -394,7 +401,7 @@ The router (`main.js`) maps `location.hash` to a page module. **Every page has i
 | `#/coursera/upload`, `#/coursera/pdf`, `#/coursera/manage` | Upload data, Upload PDF, Manage & settings (edit) |
 | `#/prolearn`, `#/prolearn/course/{id}[/{snapshotId}]` | ProLearn overview; one course (optionally an earlier upload) |
 | `#/prolearn/upload[/{courseId}]`, `#/prolearn/courses`, `#/prolearn/people` | Upload files, Manage courses, People & roles (edit) |
-| `#/vcr`, `#/vcr/users` | Free-simulation dashboard; users list |
+| `#/vcr`, `#/vcr/users`, `#/vcr/interest` | Free-simulation dashboard; users list; register interest |
 | `#/vcr/import`, `#/vcr/connection` | Import CSV, CSA connection (edit) |
 | `#/accounts`, `#/accounts/u/{id}`, `#/accounts/matrix`, `#/accounts/audit` | Accounts list, one person, permission matrix, audit log (admin) |
 | `#/admin` | Administration (admin) |
@@ -416,7 +423,7 @@ Rules for new UI:
 | `metrics.js` | Pure Coursera calculations (no DOM) |
 | `pages/coursera.js` | Coursera module with its own left sidebar: dashboards, upload, PDF flow, manage, executive report |
 | `pages/prolearn.js` | ProLearn module (purple, `.mod.pl`): overview, course page with student lists and role selector, upload check/import, manage courses, people & roles |
-| `pages/vcr.js` | Virtual Cyber Range module (teal, `.mod.vr`): dashboard (filters, growth, donuts, funnel), users (server-side paging), import CSV, CSA connection |
+| `pages/vcr.js` | Virtual Cyber Range module (teal, `.mod.vr`): dashboard (filters, growth, donuts, funnel; panels shown only for fields CSA sends), users (server-side paging), register interest, import CSV, CSA connection |
 | `pages/accounts.js` | Accounts list, create/edit account with permission editor, person page with security actions, permission matrix, audit log |
 | `pages/admin.js`, `home.js`, `login.js` | |
 
@@ -458,7 +465,7 @@ Use Railway's Postgres backups, or `pg_dump` / `psql` (see DEPLOY.md). Everythin
 ### 12.3 Schema changes (migrations)
 - `SCHEMA` in `db.py` always describes the **latest** tables. New installs create them directly.
 - To change an existing table, **append** an entry to `MIGRATIONS`, for example `(4, ["ALTER TABLE cs_courses ADD COLUMN owner TEXT"])`, **and** update the matching `CREATE TABLE` in `SCHEMA`.
-- On start-up, migrations with a version above `settings.schema_version` run in order inside one transaction, and the version is saved.
+- On start-up, migrations with a version above `settings.schema_version` run in order inside one transaction, and the version is saved. An `ALTER TABLE … ADD COLUMN` is skipped when the column already exists (`DB.column_exists`), because `SCHEMA` may just have created that table in its latest shape (schema 5 added the Tracking API columns to `vcr_users`).
 - Never edit or reorder a released migration; add a new one. Prefer additive changes (new columns or tables). Drop columns only after the code no longer reads them.
 
 ### 12.4 Upgrading from a version with the Project Board / Knowledge Base
@@ -483,8 +490,8 @@ Expected load is tens of users. If you ever need more than one worker:
 
 ## 13. Testing
 
-- `tests/smoke.py BASE_URL ADMIN_PASSWORD 2025.csv 2026.xlsx` runs 166 end-to-end checks against a running server: auth, the Coursera matrix against known real figures (for example, Cyber Security: Essentials = 5,276 cumulative enrolments in the week of 27 Jul 2026), uploads of the two real yearly exports (idempotent), the specialisation PDF flow (`tests/fixtures/specialization_overview_dashboard.pdf`), account management and permissions, the executive report, **ProLearn** (synthetic Moodle files generated in the test: cross-check, roles column, wrong-course guards, growth/new/left/newly completed, exclusions, export, permissions) and **Virtual Cyber Range** (webhook signatures and replay window, progress events, batch, CSV dry run/import, filters, export, permissions; API pull against a mock CSA server when `CSA_MOCK_PORT` is set).
-- Start the server with `CSA_WEBHOOK_SECRET=test-webhook-secret`, `CSA_API_URL=http://127.0.0.1:<port>/api/registrations`, `CSA_API_TOKEN=mock-token`, `CSA_SYNC_START_DELAY=99999` and run the test with `CSA_MOCK_PORT=<port>`.
+- `tests/smoke.py BASE_URL ADMIN_PASSWORD 2025.csv 2026.xlsx` runs 182 end-to-end checks against a running server: auth, the Coursera matrix against known real figures (for example, Cyber Security: Essentials = 5,276 cumulative enrolments in the week of 27 Jul 2026), uploads of the two real yearly exports (idempotent), the specialisation PDF flow (`tests/fixtures/specialization_overview_dashboard.pdf`), account management and permissions, the executive report, **ProLearn** (synthetic Moodle files generated in the test: cross-check, roles column, wrong-course guards, growth/new/left/newly completed, exclusions, export, permissions) and **Virtual Cyber Range** (webhook signatures and replay window, progress events, batch, CSV dry run/import, filters, export, permissions; Tracking API sync against a mock of `/admin/visitors` (nextBefore paging) and `/admin/course-interest` when `CSA_MOCK_PORT` is set: profile flattening, CSA id kept, course filter, saved progress, click-count points only on change, course names, refused key).
+- Start the server with `CSA_WEBHOOK_SECRET=test-webhook-secret`, `CSA_API_URL=http://127.0.0.1:<port>/api/v1`, `CSA_API_TOKEN=mock-token`, `CSA_SYNC_START_DELAY=99999` and run the test with `CSA_MOCK_PORT=<port>`.
 - Run it on a **fresh** database (it changes data). It passes on SQLite and PostgreSQL 16.
 - `tests/run_pg_cli.py` is a **test-only** harness that runs the app against PostgreSQL through the `psql` command line. It was used where psycopg2 couldn't be installed, and production never uses it.
 - **Before every release:** run the smoke test on PostgreSQL, then click through All Courses, All Specialisations, Upload your PDF and Executive report, and use right-click → open in new tab.

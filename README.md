@@ -4,7 +4,7 @@ Internal web app for the Cyber Skills Academy team. It has four parts:
 
 1. **Coursera Monitoring** (red) – running totals, Weekly Stats, End-of-Week Growth and insights for every Cyber Security course (from the weekly Coursera CSV/Excel export) and every specialisation (from the Specialization Overview Dashboard PDFs), plus a one-click Executive report in Word and PDF.
 2. **ProLearn Monitoring** (purple) – enrolments and module completion for the ProLearn practical-extension courses, from two Moodle exports per course (participants list + completion report), cross-checked so only students are counted.
-3. **Virtual Cyber Range** (teal) – everyone who signs up for the free Macronis simulation on csa.mq.edu.au, delivered automatically by webhook and API (or CSV for now), with growth by day/week/month, audience pie charts and the simulation funnel.
+3. **Virtual Cyber Range** (teal) – everyone who signs up for the free Foundation (Macronis) simulation on csa.mq.edu.au and every "Register Interest" on the course pages, pulled from the csa.mq.edu.au Tracking API every 15 minutes, with growth by day/week/month, audience pie charts (audience, courses clicked, institution, study level, sector), saved progress and click counts per course.
 4. **Accounts & Permissions** (admins only) – create accounts with a generated password and required email, choose Admin / Manager / Staff, and set each person's access per module (no access / view / edit) and whether they may export. Password resets, "sign out everywhere", and an audit log of sign-ins and changes.
 
 Single service: a Python (Starlette) API that also serves the front end, with a PostgreSQL database. Ready for Railway.
@@ -27,8 +27,7 @@ Full step-by-step instructions: **[DEPLOY.md](DEPLOY.md)**. Architecture and mai
    | `ADMIN_USERNAME` | `admin` |
    | `ADMIN_PASSWORD` | a strong password (10+ characters, upper and lower case, a number) |
    | `ANTHROPIC_API_KEY` | *optional* – turns on AI PDF extraction and AI-written insights |
-   | `CSA_WEBHOOK_SECRET` | *optional* – shared secret for the csa.mq.edu.au webhook (Virtual Cyber Range) |
-   | `CSA_API_URL`, `CSA_API_TOKEN` | *optional* – the CSA export API, pulled every 15 minutes (`CSA_SYNC_MINUTES`) |
+      | `CSA_API_URL`, `CSA_API_TOKEN` | *optional* – csa.mq.edu.au Tracking API (`https://csa.mq.edu.au/api/v1`) and its read-only key, read every 15 minutes (`CSA_SYNC_MINUTES`). `CSA_WEBHOOK_SECRET` only if CSA pushes data |
 
 5. **Settings → Networking → Generate Domain**, then open the URL and sign in as `admin`.
 
@@ -107,11 +106,11 @@ Pick the report date and the comparison date for All Courses (and optionally a s
 ## Virtual Cyber Range
 
 Data arrives automatically once csa.mq.edu.au is connected (see **[docs/CSA_INTEGRATION.md](docs/CSA_INTEGRATION.md)**, written for the CSA web team):
-- **Webhook**: every sign-up and progress event is pushed in real time to `https://<app>/api/vcr/webhook`, signed with `CSA_WEBHOOK_SECRET`.
-- **API pull**: every 15 minutes the app fetches changes from `CSA_API_URL`, as a safety net.
-- **Import CSV**: until the API exists, upload a CSV export from the CSA back end. It is safe to re-import.
+- **Tracking API** (main): every 15 minutes the app reads `/admin/visitors` (all pages) and `/admin/course-interest` from `CSA_API_URL`.
+- **Webhook** (optional): CSA can push records to `https://<app>/api/vcr/webhook`, signed with `CSA_WEBHOOK_SECRET`.
+- **Import CSV**: to back-fill or when the API is not set up. It is safe to re-import.
 
-The dashboard has period filters (30 days to all time, or custom), daily/weekly/monthly growth, this week/month vs the same days before, pie charts by role, source (UTM / referrer), email type and country, the simulation funnel (signed up → started → all six facilities → badge), and a searchable user list with CSV export.
+The dashboard has period filters (30 days to all time, or custom), daily/weekly/monthly growth, this week/month vs the same days before, pie charts by audience, courses clicked, institution, study level, industry sector and email type, the funnel (signed up → saved progress), and a searchable user list with CSV export. The **Register interest** page shows click counts per course over time, the people who left their details (filter, search, CSV export) and editable course names. Source, country and simulation-completion panels appear automatically once CSA adds those fields.
 
 ## Accounts & Permissions
 
@@ -141,7 +140,7 @@ backend/app/
   ai.py          optional Claude API calls (PDF extraction, insights)
   report.py      executive report (figures, Word + PDF files)
   prolearn.py    ProLearn Monitoring (Moodle participants + completion exports)
-  vcr.py         Virtual Cyber Range (csa.mq.edu.au webhook, API pull, CSV)
+  vcr.py         Virtual Cyber Range (csa.mq.edu.au Tracking API, webhook, CSV)
   people.py      sign-in, accounts & permissions, audit log
   permissions.py module access levels and role defaults
   seed.py        starting data (bundled Coursera files, specialisation names)

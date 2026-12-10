@@ -73,7 +73,19 @@ SCHEMA = [
         id {PK}, external_id TEXT UNIQUE, email TEXT UNIQUE NOT NULL, first_name TEXT, last_name TEXT, role TEXT,
         marketing_opt_in INTEGER, source TEXT, medium TEXT, campaign TEXT, referrer TEXT, country TEXT, email_type TEXT,
         registered_at TEXT NOT NULL, sim_started_at TEXT, sim_completed_at TEXT, facilities_secured INTEGER, facilities_total INTEGER,
-        badge_sent_at TEXT, last_seen_at TEXT, first_via TEXT, last_via TEXT, created_at TEXT, updated_at TEXT)""",
+        badge_sent_at TEXT, last_seen_at TEXT, first_via TEXT, last_via TEXT, created_at TEXT, updated_at TEXT,
+        audience TEXT, institution TEXT, study_level TEXT, industry_sector TEXT, organisation TEXT, courses_clicked TEXT,
+        saved_at TEXT, privacy_version TEXT)""",
+    # "Register Interest" on csa.mq.edu.au: people who left details per course, and click counts per course over time
+    """CREATE TABLE IF NOT EXISTS vcr_interest (
+        id {PK}, course_id TEXT NOT NULL, email TEXT NOT NULL, first_name TEXT, last_name TEXT, audience TEXT, role TEXT,
+        institution TEXT, study_level TEXT, industry_sector TEXT, organisation TEXT, marketing_opt_in INTEGER, privacy_version TEXT,
+        created_at TEXT, first_via TEXT, updated_at TEXT, UNIQUE (course_id, email))""",
+    """CREATE TABLE IF NOT EXISTS vcr_interest_counts (
+        id {PK}, course_id TEXT NOT NULL, count INTEGER NOT NULL, taken_at TEXT NOT NULL)""",
+    "CREATE INDEX IF NOT EXISTS ix_vcr_interest_counts ON vcr_interest_counts (course_id, taken_at)",
+    """CREATE TABLE IF NOT EXISTS vcr_courses (
+        id {PK}, course_id TEXT UNIQUE NOT NULL, name TEXT NOT NULL, updated_by TEXT, updated_at TEXT)""",
     "CREATE INDEX IF NOT EXISTS ix_vcr_users_registered ON vcr_users (registered_at)",
     """CREATE TABLE IF NOT EXISTS vcr_sync_log (
         id {PK}, kind TEXT NOT NULL, status TEXT NOT NULL, received INTEGER, created INTEGER, updated INTEGER, error TEXT,
@@ -97,6 +109,11 @@ MIGRATIONS = [
          "ALTER TABLE staff ADD COLUMN session_epoch INTEGER NOT NULL DEFAULT 0"]),
     (3, []),
     (4, []),  # ProLearn Monitoring (pl_*) and Virtual Cyber Range Monitoring (vcr_*): new tables, created by SCHEMA
+    # csa.mq.edu.au Tracking API fields; vcr_interest / vcr_interest_counts / vcr_courses are created by SCHEMA
+    (5, ["ALTER TABLE vcr_users ADD COLUMN audience TEXT", "ALTER TABLE vcr_users ADD COLUMN institution TEXT",
+         "ALTER TABLE vcr_users ADD COLUMN study_level TEXT", "ALTER TABLE vcr_users ADD COLUMN industry_sector TEXT",
+         "ALTER TABLE vcr_users ADD COLUMN organisation TEXT", "ALTER TABLE vcr_users ADD COLUMN courses_clicked TEXT",
+         "ALTER TABLE vcr_users ADD COLUMN saved_at TEXT", "ALTER TABLE vcr_users ADD COLUMN privacy_version TEXT"]),
 ]
 SCHEMA_VERSION = max([v for v, _ in MIGRATIONS], default=1)
 
@@ -221,6 +238,11 @@ class DB:
                else "SELECT 1 AS x FROM sqlite_master WHERE type = 'table' AND name = ?")
         return bool(c.one(sql, (name,)))
 
+    def column_exists(self, c, table, column):
+        if self.kind == "pg":
+            return bool(c.one("SELECT 1 AS x FROM information_schema.columns WHERE table_name = ? AND column_name = ?", (table, column)))
+        return any(r["name"] == column for r in c.q("PRAGMA table_info(%s)" % table))
+
     def init_schema(self):
         pk = "SERIAL PRIMARY KEY" if self.kind == "pg" else "INTEGER PRIMARY KEY AUTOINCREMENT"
         real = "DOUBLE PRECISION" if self.kind == "pg" else "REAL"
@@ -236,6 +258,9 @@ class DB:
             for version, stmts in MIGRATIONS:
                 if version > current:
                     for stmt in stmts:
+                        m = re.match(r"\s*ALTER TABLE (\w+) ADD COLUMN (\w+)", stmt, re.I)
+                        if m and self.column_exists(c, m.group(1), m.group(2)):
+                            continue  # table was created by SCHEMA in this same start-up, already in its latest shape
                         c.ex(sub(stmt))
                     current = version
             set_setting(c, "schema_version", str(max(current, SCHEMA_VERSION if fresh else current)))

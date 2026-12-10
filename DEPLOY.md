@@ -46,9 +46,9 @@ Open the **web service** (not the database) → **Variables** → add:
 | `ADMIN_EMAIL` | Your email (recommended: every account needs an email; without it you are asked for it at first sign-in) | Recommended |
 | `ANTHROPIC_API_KEY` | Enables AI PDF extraction and AI insights in Coursera Monitoring | Optional |
 | `ANTHROPIC_MODEL` | Override the AI model (default `claude-sonnet-5-5`) | Optional |
-| `CSA_WEBHOOK_SECRET` | Shared secret for the csa.mq.edu.au webhook (Virtual Cyber Range). Give the same value to the CSA web team | When CSA is ready |
-| `CSA_API_URL` | The CSA export API, e.g. `https://csa.mq.edu.au/api/v1/simulation-registrations` | When CSA is ready |
-| `CSA_API_TOKEN` | Read-only token for that API, from the CSA web team | When CSA is ready |
+| `CSA_API_URL` | csa.mq.edu.au Tracking API base: `https://csa.mq.edu.au/api/v1` (Virtual Cyber Range) | To turn on the sync |
+| `CSA_API_TOKEN` | Read-only API key from the CSA web team. Only here, never in code or chat | To turn on the sync |
+| `CSA_WEBHOOK_SECRET` | Optional: shared secret if CSA later pushes data to the webhook | Optional |
 | `CSA_SYNC_MINUTES` | How often to pull (default 15, minimum 5) | Optional |
 
 Click **Deploy** (or wait for the automatic redeploy).
@@ -129,3 +129,9 @@ Run the automated tests against a running server:
 ```bash
 python tests/smoke.py http://127.0.0.1:8000 LocalAdmin123 <path to 2025 CSV export> <path to 2026 Excel export>
 ```
+
+## Upgrading to the version with the csa.mq.edu.au Tracking API
+
+1. Push the update; the database upgrades itself to schema 5 on start (new columns on `vcr_users`, new tables `vcr_interest`, `vcr_interest_counts`, `vcr_courses`). Existing data is kept.
+2. In Railway → Variables set `CSA_API_URL=https://csa.mq.edu.au/api/v1` and `CSA_API_TOKEN=<new read-only key>`. Railway restarts the app; the first sync runs about 20 seconds later.
+3. Check *Virtual Cyber Range → CSA connection → Recent activity* shows "OK", then look at *Free simulation* and *Register interest*.

@@ -110,6 +110,8 @@ async def security_headers(request, call_next):
                                                    "script-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'")
     if request.url.path.startswith("/api/"):
         resp.headers["Cache-Control"] = "no-store"
+    elif "cache-control" not in resp.headers:  # front-end files: browsers must re-check them, so a new deploy shows at once
+        resp.headers["Cache-Control"] = "no-cache"
     return resp
 
 

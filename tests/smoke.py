@@ -286,7 +286,7 @@ s, x = call("PUT", "/api/prolearn/roles", {"email": "test.student@example.edu", 
 
 
 # ---- Virtual Cyber Range (webhook + API pull + CSV). The server must run with CSA_WEBHOOK_SECRET, and for the pull
-# tests CSA_API_URL=http://127.0.0.1:<CSA_MOCK_PORT>/api/registrations and CSA_API_TOKEN=<CSA_MOCK_TOKEN>.
+# tests CSA_API_URL=http://127.0.0.1:<CSA_MOCK_PORT>/api/v1 and CSA_API_TOKEN=<CSA_MOCK_TOKEN>.
 import hashlib, hmac, threading, time as _time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import urlparse, parse_qs
@@ -324,29 +324,72 @@ s, x = call("GET", "/api/vcr/users", token=T); check("dry run saves nothing", x[
 s, x = multipart("/api/vcr/import", [("file", "csa_export.csv", vcsv)], {"dry_run": "0"}, T); check("csv import", s == 200 and x["created"] == 1 and x["updated"] == 1, x)
 s, x = call("GET", "/api/vcr/users?q=dia", token=T); check("government email type", x["rows"][0]["email_type"] == "government" and x["rows"][0]["marketing_opt_in"] == 0, x["rows"])
 s, st = call("GET", "/api/vcr/stats", token=T); check("stats rows", s == 200 and len(st["rows"]) == 4 and st["columns"][0] == "registered_at", st.get("columns"))
-# API pull against a mock CSA server
+# API pull against a mock of the csa.mq.edu.au Tracking API (/admin/visitors paged by nextBefore, /admin/course-interest)
 mock_port = os.environ.get("CSA_MOCK_PORT")
 if mock_port:
     seen = []
-    PAGES = {None: {"data": [{"id": "p%d" % i, "email": "pull%d@example.org" % i, "first_name": "Pull%d" % i, "role": "Student", "registered_at": "2026-10-%02dT02:00:00Z" % (i + 1),
-                              "updated_at": "2026-10-%02dT02:00:00Z" % (i + 1)} for i in range(3)], "next_cursor": "page2"},
-             "page2": {"data": [{"id": "u1", "email": "ana@uni.edu.au", "country": "NZ", "updated_at": "2026-12-06T00:00:00Z"}], "next_cursor": None}}
+    def visitor(vid, email, created, **profile):
+        return {"id": vid, "linkedUserId": None, "savedAt": profile.pop("savedAt", None), "createdAt": created, "lastSeenAt": profile.pop("lastSeenAt", created),
+                "profile": ({"email": email, "marketingConsent": False, "privacyNoticeVersion": "2026-10", **profile} if email else None),
+                "coursesClicked": [{"courseId": c, "clickedAt": created} for c in profile.pop("courses", [])] if email else []}
+    VISITORS = {None: {"visitors": [visitor("v3", "pull2@example.org", "2026-10-03T02:00:00.000Z", firstName="Pull2", audience="student", institution="UNSW", studyLevel="Postgraduate",
+                                            courses=["iam", "security-ai"], savedAt="2026-10-04T02:00:00.000Z"),
+                                    visitor("v2", "pull1@example.org", "2026-10-02T02:00:00.000Z", firstName="Pull1", audience="industry_professional", industrySector="Finance", organisation="Big Bank")],
+                       "nextBefore": "c2"},
+                "c2": {"visitors": [visitor("v1", "Pull0@Example.org", "2026-10-01T02:00:00.000Z", firstName="Pull0", audience="educator", institution="TAFE NSW", marketingConsent=True),
+                                    visitor("va", "ana@uni.edu.au", "2026-11-02T01:00:00.000Z", audience="student", institution="Macquarie University", studyLevel="Undergraduate"),
+                                    visitor("anon", None, "2026-12-01T00:00:00.000Z")], "nextBefore": None}}
+    INTEREST = {"counts": [{"courseId": "iam", "count": 12}, {"courseId": "security-ai", "count": 5}],
+                "notifications": [{"courseId": "iam", "email": "Lee@x.edu.au", "createdAt": "2026-11-20T01:00:00.000Z", "firstName": "Lee", "lastName": "Wu", "audience": "student",
+                                   "institution": "Macquarie University", "studyLevel": "Undergraduate", "marketingConsent": True, "privacyNoticeVersion": "2026-10"},
+                                  {"courseId": "security-ai", "email": "lee@x.edu.au", "createdAt": "2026-11-21T01:00:00.000Z", "firstName": "Lee", "audience": "student", "marketingConsent": False},
+                                  {"courseId": "iam", "email": "not-an-email"}]}
     class Mock(BaseHTTPRequestHandler):
         def do_GET(self):
-            q = parse_qs(urlparse(self.path).query); seen.append(q)
+            u = urlparse(self.path); q = parse_qs(u.query); seen.append((u.path, q))
             if self.headers.get("Authorization") != "Bearer " + os.environ.get("CSA_MOCK_TOKEN", "mock-token"):
                 self.send_response(401); self.end_headers(); return
-            page = PAGES[None] if "updated_since" not in q else {"data": [], "next_cursor": None}
-            if q.get("cursor"):
-                page = PAGES[q["cursor"][0]]
+            if u.path == "/api/v1/admin/visitors":
+                page = VISITORS[q.get("before", [None])[0]]
+            elif u.path == "/api/v1/admin/course-interest":
+                page = INTEREST
+            else:
+                self.send_response(404); self.end_headers(); return
             b = json.dumps(page).encode(); self.send_response(200); self.send_header("Content-Type", "application/json"); self.end_headers(); self.wfile.write(b)
         def log_message(self, *a):
             pass
     srv = HTTPServer(("127.0.0.1", int(mock_port)), Mock); threading.Thread(target=srv.serve_forever, daemon=True).start()
-    s, x = call("POST", "/api/vcr/sync", {}, token=T); check("pull: two pages", s == 200 and x["received"] == 4 and x["created"] == 3 and x["updated"] == 1, x)
-    s, x = call("GET", "/api/vcr/users?q=ana", token=T); check("pull updates existing person, keeps other fields", x["rows"][0]["country"] == "NZ" and x["rows"][0]["source"] == "linkedin", x["rows"])
-    s, x = call("POST", "/api/vcr/sync", {}, token=T); check("pull: incremental since cursor", s == 200 and x["received"] == 0 and seen[-1].get("updated_since") == ["2026-12-06T00:00:00Z"], (x, seen[-1]))
-    s, ig = call("GET", "/api/vcr/integration", token=T); check("integration status", ig["pull_configured"] and ig["webhook_configured"] and ig["last_pull"] and ig["log"][0]["kind"] == "pull", ig)
+    s, x = call("POST", "/api/vcr/sync", {}, token=T)
+    check("pull: visitors over two pages", s == 200 and x["received"] == 5 and x["created"] == 3 and x["updated"] == 1, x)
+    check("pull: pages follow nextBefore with limit=100", [p for p, q in seen if p.endswith("/visitors")] == ["/api/v1/admin/visitors"] * 2 and seen[1][1].get("before") == ["c2"] and seen[0][1].get("limit") == ["100"], seen)
+    check("pull: course interest read", x["interest_received"] == 3 and x["interest_created"] == 2 and x["count_points"] == 2, x)
+    s, x = call("GET", "/api/vcr/users?q=ana", token=T); a = x["rows"][0]
+    check("pull updates existing person, keeps CSA id and other fields", a["institution"] == "Macquarie University" and a["study_level"] == "Undergraduate" and a["country"] == "AU" and a["source"] == "linkedin" and a["external_id"] == "u1", a)
+    s, x = call("GET", "/api/vcr/users?q=pull0", token=T); p0 = x["rows"][0]
+    check("visitor profile flattened (camelCase, email lower-cased)", p0["email"] == "pull0@example.org" and p0["role"] == "educator" and p0["institution"] == "TAFE NSW" and p0["marketing_opt_in"] == 1 and p0["registered_at"] == "2026-10-01T02:00:00Z", p0)
+    s, x = call("GET", "/api/vcr/users?course=iam", token=T); check("filter users by course clicked", x["total"] == 1 and x["rows"][0]["email"] == "pull2@example.org" and x["rows"][0]["courses_clicked"] == ["iam", "security-ai"], x)
+    s, x = call("GET", "/api/vcr/users?status=saved", token=T); check("filter saved progress", x["total"] == 1 and x["rows"][0]["saved_at"] == "2026-10-04T02:00:00Z", x)
+    s, x = call("GET", "/api/vcr/users?institution=UNSW", token=T); check("filter by institution", x["total"] == 1)
+    s, x = call("GET", "/api/vcr/users?q=big+bank", token=T); check("search organisation", x["total"] == 1 and x["rows"][0]["industry_sector"] == "Finance", x)
+    s, st = call("GET", "/api/vcr/stats", token=T)
+    check("stats carry new fields and course names", "courses" in st["columns"] and st["courses"] == {"iam": "IAM", "security-ai": "Security AI"} and len(st["rows"]) == 7, st.get("courses"))
+    s, x = call("POST", "/api/vcr/sync", {}, token=T)
+    check("pull again: nothing duplicated, unchanged counts not re-saved", s == 200 and x["created"] == 0 and x["updated"] == 4 and x["count_points"] == 0 and x["interest_created"] == 0 and x["interest_updated"] == 2, x)
+    INTEREST["counts"][0]["count"] = 15
+    s, x = call("POST", "/api/vcr/sync", {}, token=T); check("changed click count saved as a new point", x["count_points"] == 1, x)
+    s, it = call("GET", "/api/vcr/interest", token=T); iam = [c for c in it["courses"] if c["course_id"] == "iam"][0]
+    check("interest per course: clicks, change, people", s == 200 and iam["clicks"] == 15 and iam["clicks_change"] == 3 and iam["people"] == 1 and iam["opt_in"] == 1 and iam["name"] == "IAM", iam)
+    check("interest people stored by course and email", len(it["people"]) == 2 and {p["email"] for p in it["people"]} == {"lee@x.edu.au"} and len(it["points"]) == 3, it["people"])
+    s, x = call("PUT", "/api/vcr/courses", {"course_id": "security-ai", "name": "AI for Security"}, token=T); s2, it = call("GET", "/api/vcr/interest", token=T)
+    check("rename a course", s == 200 and it["names"]["security-ai"] == "AI for Security", it["names"])
+    s, x = call("GET", "/api/vcr/interest/export.csv?course=iam", token=mgl["token"], raw=True); check("manager can export register interest", s == 200 and b"lee@x.edu.au" in x and b"IAM" in x and x.count(b"\n") == 2, x[:300])
+    s, x = call("PUT", "/api/vcr/courses", {"course_id": "iam", "name": "x"}, token=mgl["token"]); check("manager cannot rename courses", s == 403)
+    s, x = call("GET", "/api/vcr/interest", token=VT); check("staff default: no register-interest access", s == 403)
+    s, ig = call("GET", "/api/vcr/integration", token=T)
+    check("integration status", ig["pull_configured"] and ig["webhook_configured"] and ig["last_pull"] and ig["log"][0]["kind"] == "pull" and ig["pull_url"].endswith("/api/v1") and ig["interest"] == 2, ig)
+    os.environ["CSA_MOCK_TOKEN"] = "rotated"
+    s, x = call("POST", "/api/vcr/sync", {}, token=T); check("pull: refused key reported", s == 502 and "CSA_API_TOKEN" in x.get("error", ""), x)
+    os.environ["CSA_MOCK_TOKEN"] = "mock-token"
     srv.shutdown()
 else:
     print("  (skipped API pull tests: set CSA_MOCK_PORT)")
