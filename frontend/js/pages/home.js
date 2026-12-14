@@ -4,8 +4,9 @@ import { totalsAt, realDates } from '../metrics.js';
 
 // Home: one large button per module the user can open.
 export async function homePage(ctx) {
-  const [cm, pl, vr, acc] = await Promise.all([
+  const [cm, sm, pl, vr, acc] = await Promise.all([
     ctx.can('coursera') ? api.get('/api/coursera/data?kind=courses').catch(() => null) : null,
+    ctx.can('coursera') ? api.get('/api/coursera/data?kind=specs').catch(() => null) : null,
     ctx.can('prolearn') ? api.get('/api/prolearn/overview').catch(() => null) : null,
     ctx.can('vcr') ? api.get('/api/vcr/stats').catch(() => null) : null,
     ctx.isAdmin() ? api.get('/api/accounts').catch(() => null) : null]);
@@ -13,11 +14,20 @@ export async function homePage(ctx) {
   const first = session.user.name.split(' ')[0];
   const cards = [];
   if (ctx.can('coursera')) {
-    const real = cm ? realDates(cm) : [];
+    // Latest totals for courses and for specialisations, each from its own latest upload
+    const latest = (m) => { const r = m ? realDates(m) : []; return r.length ? { i: r[r.length - 1], date: m.dates[r[r.length - 1]], T: totalsAt(m.entities, r[r.length - 1]), n: m.entities.length } : null; };
+    const C = latest(cm), S = latest(sm);
     let cs = [stat('0', 'courses yet')];
-    if (real.length) {
-      const T = totalsAt(cm.entities, real[real.length - 1]);
-      cs = [stat(cm.entities.length, 'Courses'), stat(fmt.n(T.cur.enrollments), 'Total enrolled'), stat(`+${fmt.n(T.delta.enrollments)}`, `Week of ${fmt.short(cm.dates[real[real.length - 1]])}`)];
+    if (C || S) {
+      const total = (C ? C.T.cur.enrollments : 0) + (S ? S.T.cur.enrollments : 0);
+      // weekly change: only the parts uploaded for the same week as the newest data
+      const last = [C, S].filter(Boolean).map((x) => x.date).sort().pop();
+      const wk = [C, S].filter((x) => x && x.date === last).reduce((a, x) => a + x.T.delta.enrollments, 0);
+      cs = [
+        h('div', { class: 'hub-total' }, h('b', null, fmt.n(total)), h('span', null, 'Total enrolled students'),
+          h('em', null, `${wk >= 0 ? '+' : ''}${fmt.n(wk)} week of ${fmt.short(last)}`)),
+        stat(cm ? cm.entities.length : 0, 'Courses'), stat(C ? fmt.n(C.T.cur.enrollments) : '0', 'Course enrolments'),
+        stat(sm ? sm.entities.length : 0, 'Specialisations'), stat(S ? fmt.n(S.T.cur.enrollments) : '0', 'Specialisation enrolments')];
     }
     cards.push(h('a', { class: 'hub-card coursera', href: '#/coursera' }, h('div', { class: 'hub-ic' }, icon('chart', 28)), h('h2', null, 'Coursera Monitoring'),
       h('p', null, 'Running totals, weekly stats, end-of-week growth and insights for every Cyber Security course and specialisation.'), h('div', { class: 'hub-stats' }, cs), h('span', { class: 'hub-go' }, 'Open dashboard', icon('arrow', 16))));

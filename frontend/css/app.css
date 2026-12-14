@@ -132,6 +132,8 @@ tr.row-red td:first-child { box-shadow: inset 4px 0 var(--red); } tr.row-orange 
 .hub-card .hub-ic { width: 54px; height: 54px; border-radius: 15px; background: rgba(255,255,255,.18); display: grid; place-items: center; margin-bottom: 18px; }
 .hub-card h2 { font-size: 26px; letter-spacing: -.01em; } .hub-card p { margin: 8px 0 18px; opacity: .88; font-size: 15px; max-width: 420px; }
 .hub-stats { display: flex; gap: 22px; margin-top: auto; flex-wrap: wrap; } .hub-stat b { display: block; font-size: 26px; letter-spacing: -.02em; } .hub-stat span { font-size: 12px; text-transform: uppercase; letter-spacing: .05em; opacity: .8; }
+.hub-total { flex-basis: 100%; display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; padding-bottom: 12px; border-bottom: 1px solid rgba(255,255,255,.25); }
+.hub-total b { font-size: 34px; letter-spacing: -.02em; } .hub-total span { font-size: 12px; text-transform: uppercase; letter-spacing: .05em; opacity: .85; } .hub-total em { font-style: normal; font-size: 13px; font-weight: 700; background: rgba(255,255,255,.18); padding: 2px 8px; border-radius: 999px; }
 .hub-go { margin-top: 18px; display: inline-flex; align-items: center; gap: 8px; font-weight: 700; background: #fff; padding: 9px 16px; border-radius: 10px; width: fit-content; }
 .hub-card.coursera .hub-go { color: var(--blue-d); } .hub-card.pm .hub-go { color: var(--red-d); }
 .quick { display: flex; gap: 12px; flex-wrap: wrap; margin-top: 22px; }
@@ -405,6 +407,7 @@ ul.plain { margin: 0; padding-left: 18px; } ul.plain li + li { margin-top: 4px; 
 .nav a.active.vcr { background: #E6F4F2; color: #115E59; } .nav a.vcr:hover { color: #115E59; }
 .hub-card.vcr { background: linear-gradient(135deg, #0B3B37 0%, #0F766E 70%, #14A394 100%); } .hub-card.vcr .hub-go { color: #115E59; }
 .hub.n4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+@media (max-width: 900px) { .hub.n3, .hub.n4 { grid-template-columns: 1fr; } }
 .b-teal { background: #E6F4F2; color: #115E59; }
 .filters { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; }
 .donut-wrap { display: flex; gap: 22px; align-items: center; flex-wrap: wrap; }
